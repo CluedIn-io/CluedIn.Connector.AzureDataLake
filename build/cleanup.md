@@ -13,3 +13,5 @@ would delete):
 - The pipes and the tables named `XUNIT_...` in the Snowflake schema (`SNOWFLAKE_ACCOUNT`, `SNOWFLAKE_USER`, `SNOWFLAKE_PRIVATE_KEY`, `SNOWFLAKE_DATABASE`,
   `SNOWFLAKE_SCHEMA`, `SNOWFLAKE_WAREHOUSE`, and optionally `SNOWFLAKE_PRIVATE_KEY_PASSPHRASE` and `SNOWFLAKE_ROLE`), `tools/Connector.Snowflake.Cleanup`
   (`--dry-run` only lists them). Nothing else in that schema is touched.
+
+A run queued by hand does the cleanup when its `Run the cleanup of the integration test resources instead of the build` parameter is on, and only lists what it would delete when `Cleanup only lists what it would delete` is on as well (the job sets `CLEANUP_DRY_RUN`, which the scripts and the tool read).
