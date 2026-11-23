@@ -32,8 +32,8 @@ trigger:
     - master
     - release/*
 
-# The nightly cleanup of what the integration tests leave behind (the storage account, the OneLake lakehouse and the Open Mirroring
-# mirrored database).
+# The nightly cleanup of what the integration tests leave behind (the storage account, the OneLake lakehouse, the Open Mirroring
+# mirrored database and the Snowflake schema).
 # It runs every night. Its displayName has to be the cleanupScheduleName that is passed to the jobs below.
 schedules:
   - cron: '0 4 * * *'
