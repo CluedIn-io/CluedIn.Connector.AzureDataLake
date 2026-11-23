@@ -32,11 +32,12 @@ trigger:
     - master
     - release/*
 
-# The nightly cleanup of the storage account of the integration tests.
+# The nightly cleanup of what the integration tests leave behind (the storage account, the OneLake lakehouse and the Open Mirroring
+# mirrored database).
 # It runs every night. Its displayName has to be the cleanupScheduleName that is passed to the jobs below.
 schedules:
   - cron: '0 4 * * *'
-    displayName: Nightly storage cleanup
+    displayName: Nightly cleanup
     branches:
       include:
         - develop
@@ -76,9 +77,9 @@ lockBehavior: sequential
 jobs:
   # A scheduled run only cleans up: it does not build or test. Every other run builds and tests.
   - ${{ if eq(variables['Build.Reason'], 'Schedule') }}:
-    - template: build/cleanup-storage.jobs.yml
+    - template: build/cleanup.jobs.yml
       parameters:
-        cleanupScheduleName: 'Nightly storage cleanup'
+        cleanupScheduleName: 'Nightly cleanup'
   - ${{ else }}:
     - template: crawler.build.jobs.yml@templates
       parameters:
