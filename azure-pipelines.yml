@@ -32,6 +32,16 @@ trigger:
     - master
     - release/*
 
+# The nightly cleanup of the storage account of the integration tests.
+# It runs every night. Its displayName has to be the cleanupScheduleName that is passed to the jobs below.
+schedules:
+  - cron: '0 4 * * *'
+    displayName: Nightly storage cleanup
+    branches:
+      include:
+        - develop
+    always: true
+
 # Perform build for a PR to any branch, as if you run PR, you most likely want CI checks.
 pr: ['*']
 
@@ -64,28 +74,34 @@ lockBehavior: sequential
 # jobs:, not pool:/steps: - crawler.build.jobs.yml is a jobs template, the only one with
 # multi-version support (crawler.build.yml has none).
 jobs:
-  - template: crawler.build.jobs.yml@templates
-    parameters:
-      pool:
-        vmImage: 'ubuntu-22.04'
-      githubReleaseInMaster: true
-      publicReleaseForMaster: true
-      publishCodeCoverage: true
-      useGitVersionDotNetTool: true
-      publishToDevFeed: true
-      probeCluedInVersion: ${{ parameters.probeCluedInVersion }}
-      executeIntegrationTests: ${{ parameters.runIntegrationTests }}
-      createIntegrationEnvironmentScriptFilePath: './build/integration-test.ps1'
-      createIntegrationEnvironmentScriptArguments: '-Action SetUp'
-      deleteIntegrationEnvironmentScriptFilePath: './build/integration-test.ps1'
-      deleteIntegrationEnvironmentScriptArguments: '-Action TearDown'
-      # Matches this repo's own CLUEDIN_V46_OR_GREATER/V47_OR_GREATER/V48_OR_GREATER/V50_OR_GREATER
-      # DefineConstants gates in Directory.Build.props. release/4.6.7, release/4.7.4 and
-      # release/4.8.1(/.2) are all still actively released lines (tags as recent as 2026-08-11) -
-      # 4.6.0 is included unlike most other repos' multi-version migrations. 5.0.0-beta.* floats to
-      # whatever prerelease is newest in the develop feed.
-      multiVersionCluedInTargets:
-        - cluedInVersion: '4.6.0'
-        - cluedInVersion: '4.7.0'
-        - cluedInVersion: '4.8.0'
-        - cluedInVersion: '5.0.0'
+  # A scheduled run only cleans up: it does not build or test. Every other run builds and tests.
+  - ${{ if eq(variables['Build.Reason'], 'Schedule') }}:
+    - template: build/cleanup-storage.jobs.yml
+      parameters:
+        cleanupScheduleName: 'Nightly storage cleanup'
+  - ${{ else }}:
+    - template: crawler.build.jobs.yml@templates
+      parameters:
+        pool:
+          vmImage: 'ubuntu-22.04'
+        githubReleaseInMaster: true
+        publicReleaseForMaster: true
+        publishCodeCoverage: true
+        useGitVersionDotNetTool: true
+        publishToDevFeed: true
+        probeCluedInVersion: ${{ parameters.probeCluedInVersion }}
+        executeIntegrationTests: ${{ parameters.runIntegrationTests }}
+        createIntegrationEnvironmentScriptFilePath: './build/integration-test.ps1'
+        createIntegrationEnvironmentScriptArguments: '-Action SetUp'
+        deleteIntegrationEnvironmentScriptFilePath: './build/integration-test.ps1'
+        deleteIntegrationEnvironmentScriptArguments: '-Action TearDown'
+        # Matches this repo's own CLUEDIN_V46_OR_GREATER/V47_OR_GREATER/V48_OR_GREATER/V50_OR_GREATER
+        # DefineConstants gates in Directory.Build.props. release/4.6.7, release/4.7.4 and
+        # release/4.8.1(/.2) are all still actively released lines (tags as recent as 2026-08-11) -
+        # 4.6.0 is included unlike most other repos' multi-version migrations. 5.0.0-beta.* floats to
+        # whatever prerelease is newest in the develop feed.
+        multiVersionCluedInTargets:
+          - cluedInVersion: '4.6.0'
+          - cluedInVersion: '4.7.0'
+          - cluedInVersion: '4.8.0'
+          - cluedInVersion: '5.0.0'
