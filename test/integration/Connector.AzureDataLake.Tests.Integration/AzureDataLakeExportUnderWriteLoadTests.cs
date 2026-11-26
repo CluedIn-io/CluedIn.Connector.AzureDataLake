@@ -33,7 +33,11 @@ namespace CluedIn.Connector.AzureDataLake.Tests.Integration;
 /// Only runs when EXPORTLOAD_ROWS is set (it needs a large database and minutes). Also needs INTEGRATIONTEST_STREAMCACHE
 /// and ADL2_ACCOUNTNAME / ADL2_ACCOUNTKEY.
 /// EXPORTLOAD_WRITERS (80), EXPORTLOAD_IO_THREADS (8, scanning dbo.T without locks when it exists),
-/// EXPORTLOAD_PADDING (characters of padding in every row, 2000).
+/// EXPORTLOAD_PADDING (characters of padding in every row, 2000),
+/// EXPORTLOAD_REUSE_TABLE (the cache table of an earlier run, renamed to this stream's table instead of filling a new one),
+/// EXPORTLOAD_EXPORT_FIRST (1: the export starts on the quiet database and the load starts once its full read runs),
+/// EXPORTLOAD_IO_THREADS_FILE (a file with the number of io threads to run, read every 5 seconds, up to EXPORTLOAD_IO_THREADS),
+/// EXPORTLOAD_WRITERS_FILE (a file with the number of writers to run, read every 5 seconds, up to EXPORTLOAD_WRITERS).
 /// </summary>
 public partial class AzureDataLakeConnectorTests
 {
@@ -65,25 +69,56 @@ public partial class AzureDataLakeConnectorTests
         var tableName = CacheTableHelper.GetCacheTableName(streamId);
         Log($"stream {streamId}, table {tableName}, rows {rowCount}, writers {writerCount}, io threads {ioThreadCount}, padding {padding.Length}");
 
-        // the first entity creates the table through the connector, the rest are copies of it with other ids
-        var template = CreateLoadEntity(Guid.NewGuid(), 1, VersionChangeType.Added, padding);
-        var templateResult = await connector.StoreData(setupResult.Context, setupResult.StreamModel, template);
-        Assert.True(templateResult.State == SaveResultState.Success, string.Join(Environment.NewLine, templateResult.Exceptions.Select(x => x.ToString())));
+        var reuseTable = Environment.GetEnvironmentVariable("EXPORTLOAD_REUSE_TABLE");
+        var exportFirst = Environment.GetEnvironmentVariable("EXPORTLOAD_EXPORT_FIRST") == "1";
         var fillWatch = Stopwatch.StartNew();
-        await FillAsync(connectionString, tableName, template.EntityId, rowCount - 1);
+        if (string.IsNullOrEmpty(reuseTable))
+        {
+            // the first entity creates the table through the connector, the rest are copies of it with other ids
+            var template = CreateLoadEntity(Guid.NewGuid(), 1, VersionChangeType.Added, padding);
+            var templateResult = await connector.StoreData(setupResult.Context, setupResult.StreamModel, template);
+            Assert.True(templateResult.State == SaveResultState.Success, string.Join(Environment.NewLine, templateResult.Exceptions.Select(x => x.ToString())));
+            await FillAsync(connectionString, tableName, template.EntityId, rowCount - 1);
+        }
+        else
+        {
+            await RenameTableAsync(connectionString, reuseTable, tableName);
+        }
+
         var ids = await LoadIdsAsync(connectionString, tableName);
-        Log($"table filled with {ids.Count} rows in {fillWatch.Elapsed.TotalSeconds:F0} s");
-        Assert.Equal(rowCount, ids.Count);
+        Log($"table {(string.IsNullOrEmpty(reuseTable) ? "filled" : $"{reuseTable} reused")} with {ids.Count} rows in {fillWatch.Elapsed.TotalSeconds:F0} s, export first: {exportFirst}");
+        if (string.IsNullOrEmpty(reuseTable))
+        {
+            Assert.Equal(rowCount, ids.Count);
+        }
+
+        rowCount = ids.Count;
 
         using var stop = new CancellationTokenSource();
         var samples = new ConcurrentQueue<StoreSample>();
-        var persistVersion = 1L;
-        var writers = Enumerable.Range(0, writerCount)
+
+        // above the persist versions of an earlier run on a reused table
+        var persistVersion = (long)(DateTime.UtcNow - new DateTime(2026, 1, 1)).TotalSeconds * 10;
+        var writers = new List<Task>();
+        var ioThreads = new List<Task>();
+        var ioRows = 0L;
+        var activeIoThreads = ioThreadCount;
+        var activeWriters = writerCount;
+        var progress = Task.CompletedTask;
+        async Task StartLoadAsync()
+        {
+        writers = Enumerable.Range(0, writerCount)
             .Select(index => Task.Run(async () =>
             {
                 var random = new Random(index);
                 while (!stop.IsCancellationRequested)
                 {
+                    if (index >= activeWriters)
+                    {
+                        await Task.Delay(1000, CancellationToken.None);
+                        continue;
+                    }
+
                     var entity = CreateLoadEntity(
                         ids[random.Next(ids.Count)],
                         (int)Interlocked.Increment(ref persistVersion),
@@ -109,12 +144,37 @@ public partial class AzureDataLakeConnectorTests
             }))
             .ToList();
 
-        var ioRows = 0L;
-        var ioThreads = await TableExistsAsync(connectionString, "dbo.T")
-            ? Enumerable.Range(0, ioThreadCount).Select(index => Task.Run(() => ScanUntilStoppedAsync(connectionString, index, stop.Token, () => Interlocked.Increment(ref ioRows)))).ToList()
+        ioThreads = await TableExistsAsync(connectionString, "dbo.T")
+            ? Enumerable.Range(0, ioThreadCount).Select(index => Task.Run(() => ScanUntilStoppedAsync(connectionString, index, stop.Token, () => index < activeIoThreads, () => Interlocked.Increment(ref ioRows)))).ToList()
             : [];
+        var ioThreadsFile = Environment.GetEnvironmentVariable("EXPORTLOAD_IO_THREADS_FILE");
+        var writersFile = Environment.GetEnvironmentVariable("EXPORTLOAD_WRITERS_FILE");
+        if (!string.IsNullOrEmpty(ioThreadsFile) || !string.IsNullOrEmpty(writersFile))
+        {
+            ioThreads.Add(Task.Run(async () =>
+            {
+                while (!stop.IsCancellationRequested)
+                {
+                    var wantedIoThreads = await ReadCountAsync(ioThreadsFile);
+                    if (wantedIoThreads.HasValue && wantedIoThreads != activeIoThreads)
+                    {
+                        activeIoThreads = Math.Clamp(wantedIoThreads.Value, 0, ioThreadCount);
+                        Log($"  io threads now {activeIoThreads}");
+                    }
 
-        var progress = Task.Run(async () =>
+                    var wantedWriters = await ReadCountAsync(writersFile);
+                    if (wantedWriters.HasValue && wantedWriters != activeWriters)
+                    {
+                        activeWriters = Math.Clamp(wantedWriters.Value, 0, writerCount);
+                        Log($"  writers now {activeWriters}");
+                    }
+
+                    await Task.Delay(TimeSpan.FromSeconds(5), CancellationToken.None);
+                }
+            }));
+        }
+
+        progress = Task.Run(async () =>
         {
             var from = Stopwatch.GetTimestamp();
             var lastIo = 0L;
@@ -123,23 +183,49 @@ public partial class AzureDataLakeConnectorTests
                 await Task.Delay(TimeSpan.FromSeconds(30), CancellationToken.None);
                 var to = Stopwatch.GetTimestamp();
                 var io = Interlocked.Read(ref ioRows);
-                Log($"  writers {Stats(samples.Where(x => x.Start >= from && x.Start < to).ToList(), Seconds(from, to))} | io {(io - lastIo) / Seconds(from, to):F0} rows/s | {await ResourceStatsAsync(connectionString, 30)}");
+                Log($"  writers {activeWriters}, {Stats(samples.Where(x => x.Start >= from && x.Start < to).ToList(), Seconds(from, to))} | io threads {activeIoThreads}, {(io - lastIo) / Seconds(from, to):F0} rows/s | {await ResourceStatsAsync(connectionString, 30)}");
                 from = to;
                 lastIo = io;
             }
         });
 
-        // the writers and the io threads run on their own first, then the export runs while they keep going
-        await Task.Delay(TimeSpan.FromSeconds(60));
-        var exportStart = Stopwatch.GetTimestamp();
-        Log("export started");
+        }
+
         var exportJob = CreateExportJob(setupResult);
-        var exportResult = await exportJob.DoRunInternalAsync(setupResult.Context, new StorageJobArgs
+        Task<StorageExportEntitiesJobBase.ExportResult> RunExportAsync() => exportJob.DoRunInternalAsync(setupResult.Context, new StorageJobArgs
         {
             Schedule = "* * * * *",
             Message = streamId.ToString(),
             IsTriggeredFromJobServer = true,
         });
+
+        long exportStart;
+        Task<StorageExportEntitiesJobBase.ExportResult> export;
+        if (exportFirst)
+        {
+            // the export starts on the quiet database, and the load starts once its full read of the table runs
+            exportStart = Stopwatch.GetTimestamp();
+            Log("export started");
+            export = RunExportAsync();
+            while (!export.IsCompleted && !await IsFullReadRunningAsync(connectionString, tableName))
+            {
+                await Task.Delay(500);
+            }
+
+            Log(export.IsCompleted ? "the export ended before its full read was seen" : $"full read running after {Seconds(exportStart, Stopwatch.GetTimestamp()):F1} s, load started");
+            await StartLoadAsync();
+        }
+        else
+        {
+            // the writers and the io threads run on their own first, then the export runs while they keep going
+            await StartLoadAsync();
+            await Task.Delay(TimeSpan.FromSeconds(60));
+            exportStart = Stopwatch.GetTimestamp();
+            Log("export started");
+            export = RunExportAsync();
+        }
+
+        var exportResult = await export;
         var exportEnd = Stopwatch.GetTimestamp();
         Log($"export ended after {Seconds(exportStart, exportEnd):F0} s: exported={exportResult.HasExported} reason={exportResult.Reason} file={exportResult.FilePath?.ToString()}");
 
@@ -153,7 +239,11 @@ public partial class AzureDataLakeConnectorTests
         var all = samples.ToList();
         var before = all.Where(x => x.Start < exportStart).ToList();
         var during = all.Where(x => x.Start >= exportStart && x.Start <= exportEnd).ToList();
-        Log($"writers before the export: {Stats(before, Seconds(all.Min(x => x.Start), exportStart))}");
+        if (before.Count > 0)
+        {
+            Log($"writers before the export: {Stats(before, Seconds(before.Min(x => x.Start), exportStart))}");
+        }
+
         Log($"writers during the export: {Stats(during, Seconds(exportStart, exportEnd))}");
 
         var path = await WaitForFileToBeCreated(setupResult, TimeSpan.FromMinutes(5));
@@ -201,6 +291,13 @@ public partial class AzureDataLakeConnectorTests
         var line = $"{DateTime.UtcNow:HH:mm:ss} {message}";
         Console.WriteLine(line);
         TestOutputHelper.WriteLine(line);
+    }
+
+    private static async Task<int?> ReadCountAsync(string path)
+    {
+        return !string.IsNullOrEmpty(path) && File.Exists(path) && int.TryParse((await File.ReadAllTextAsync(path, CancellationToken.None)).Trim(), out var count)
+            ? count
+            : null;
     }
 
     private static int GetSetting(string name, int defaultValue)
@@ -271,6 +368,29 @@ public partial class AzureDataLakeConnectorTests
             });
     }
 
+    private static async Task RenameTableAsync(string connectionString, string from, string to)
+    {
+        await using var connection = new SqlConnection(connectionString);
+        await connection.OpenAsync();
+        await using var command = new SqlCommand("DECLARE @name nvarchar(300) = N'dbo.' + QUOTENAME(@from); EXEC sp_rename @name, @to;", connection);
+        command.Parameters.AddWithValue("@from", from);
+        command.Parameters.AddWithValue("@to", to);
+        await command.ExecuteNonQueryAsync();
+    }
+
+    // the full read of the export: its AS OF statement of the table, without TOP
+    private static async Task<bool> IsFullReadRunningAsync(string connectionString, string tableName)
+    {
+        await using var connection = new SqlConnection(connectionString);
+        await connection.OpenAsync();
+        await using var command = new SqlCommand("""
+            SELECT COUNT(*) FROM sys.dm_exec_requests AS r CROSS APPLY sys.dm_exec_sql_text(r.sql_handle) AS t
+            WHERE r.session_id <> @@SPID AND t.text LIKE N'%FOR SYSTEM_TIME AS OF%' AND t.text NOT LIKE N'%TOP (1)%' AND t.text LIKE N'%' + @table + N'%'
+            """, connection);
+        command.Parameters.AddWithValue("@table", tableName);
+        return (int)await command.ExecuteScalarAsync() > 0;
+    }
+
     private static async Task<List<Guid>> LoadIdsAsync(string connectionString, string tableName)
     {
         var ids = new List<Guid>();
@@ -296,7 +416,7 @@ public partial class AzureDataLakeConnectorTests
     }
 
     // Scans dbo.T (a table larger than the memory of the database) from random places, without locks, to keep the data IO busy
-    private static async Task ScanUntilStoppedAsync(string connectionString, int seed, CancellationToken stop, Action onRow)
+    private static async Task ScanUntilStoppedAsync(string connectionString, int seed, CancellationToken stop, Func<bool> isActive, Action onRow)
     {
         var random = new Random(seed);
         await using var connection = new SqlConnection(connectionString);
@@ -304,6 +424,12 @@ public partial class AzureDataLakeConnectorTests
         var bytes = new byte[16];
         while (!stop.IsCancellationRequested)
         {
+            if (!isActive())
+            {
+                await Task.Delay(1000, CancellationToken.None);
+                continue;
+            }
+
             try
             {
                 random.NextBytes(bytes);
@@ -311,7 +437,7 @@ public partial class AzureDataLakeConnectorTests
                 command.Parameters.AddWithValue("@from", new Guid(bytes));
                 await using var reader = await command.ExecuteReaderAsync();
                 var values = new object[reader.FieldCount];
-                while (!stop.IsCancellationRequested && await reader.ReadAsync())
+                while (!stop.IsCancellationRequested && isActive() && await reader.ReadAsync())
                 {
                     reader.GetValues(values);
                     onRow();
