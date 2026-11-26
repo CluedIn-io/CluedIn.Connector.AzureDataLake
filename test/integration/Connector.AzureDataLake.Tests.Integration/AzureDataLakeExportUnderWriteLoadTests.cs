@@ -37,7 +37,8 @@ namespace CluedIn.Connector.AzureDataLake.Tests.Integration;
 /// EXPORTLOAD_REUSE_TABLE (the cache table of an earlier run, renamed to this stream's table instead of filling a new one),
 /// EXPORTLOAD_EXPORT_FIRST (1: the export starts on the quiet database and the load starts once its full read runs),
 /// EXPORTLOAD_IO_THREADS_FILE (a file with the number of io threads to run, read every 5 seconds, up to EXPORTLOAD_IO_THREADS),
-/// EXPORTLOAD_WRITERS_FILE (a file with the number of writers to run, read every 5 seconds, up to EXPORTLOAD_WRITERS).
+/// EXPORTLOAD_WRITERS_FILE (a file with the number of writers to run, read every 5 seconds, up to EXPORTLOAD_WRITERS),
+/// EXPORTLOAD_WRITER_DELAY_FILE (a file with the milliseconds every writer waits between two StoreData calls, read every 5 seconds).
 /// </summary>
 public partial class AzureDataLakeConnectorTests
 {
@@ -104,6 +105,7 @@ public partial class AzureDataLakeConnectorTests
         var ioRows = 0L;
         var activeIoThreads = ioThreadCount;
         var activeWriters = writerCount;
+        var writerDelayMilliseconds = 0;
         var progress = Task.CompletedTask;
         async Task StartLoadAsync()
         {
@@ -117,6 +119,11 @@ public partial class AzureDataLakeConnectorTests
                     {
                         await Task.Delay(1000, CancellationToken.None);
                         continue;
+                    }
+
+                    if (writerDelayMilliseconds > 0)
+                    {
+                        await Task.Delay(writerDelayMilliseconds, CancellationToken.None);
                     }
 
                     var entity = CreateLoadEntity(
@@ -149,7 +156,8 @@ public partial class AzureDataLakeConnectorTests
             : [];
         var ioThreadsFile = Environment.GetEnvironmentVariable("EXPORTLOAD_IO_THREADS_FILE");
         var writersFile = Environment.GetEnvironmentVariable("EXPORTLOAD_WRITERS_FILE");
-        if (!string.IsNullOrEmpty(ioThreadsFile) || !string.IsNullOrEmpty(writersFile))
+        var writerDelayFile = Environment.GetEnvironmentVariable("EXPORTLOAD_WRITER_DELAY_FILE");
+        if (!string.IsNullOrEmpty(ioThreadsFile) || !string.IsNullOrEmpty(writersFile) || !string.IsNullOrEmpty(writerDelayFile))
         {
             ioThreads.Add(Task.Run(async () =>
             {
@@ -169,6 +177,13 @@ public partial class AzureDataLakeConnectorTests
                         Log($"  writers now {activeWriters}");
                     }
 
+                    var wantedDelay = await ReadCountAsync(writerDelayFile);
+                    if (wantedDelay.HasValue && wantedDelay != writerDelayMilliseconds)
+                    {
+                        writerDelayMilliseconds = Math.Max(0, wantedDelay.Value);
+                        Log($"  delay between StoreData calls now {writerDelayMilliseconds} ms");
+                    }
+
                     await Task.Delay(TimeSpan.FromSeconds(5), CancellationToken.None);
                 }
             }));
@@ -183,7 +198,7 @@ public partial class AzureDataLakeConnectorTests
                 await Task.Delay(TimeSpan.FromSeconds(30), CancellationToken.None);
                 var to = Stopwatch.GetTimestamp();
                 var io = Interlocked.Read(ref ioRows);
-                Log($"  writers {activeWriters}, {Stats(samples.Where(x => x.Start >= from && x.Start < to).ToList(), Seconds(from, to))} | io threads {activeIoThreads}, {(io - lastIo) / Seconds(from, to):F0} rows/s | {await ResourceStatsAsync(connectionString, 30)}");
+                Log($"  writers {activeWriters} (delay {writerDelayMilliseconds} ms), {Stats(samples.Where(x => x.Start >= from && x.Start < to).ToList(), Seconds(from, to))} | io threads {activeIoThreads}, {(io - lastIo) / Seconds(from, to):F0} rows/s | {await ResourceStatsAsync(connectionString, 30)}");
                 from = to;
                 lastIo = io;
             }
