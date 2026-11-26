@@ -47,7 +47,7 @@ namespace CluedIn.Connector.FileStorage.Common.Connector
 
         // One batcher per stream, so that the writes of a stream are batched with each other and not held up by other streams.
         // Lazy, because a batcher starts its threads when it is created and GetOrAdd may run the factory more than once.
-        private readonly ConcurrentDictionary<Guid, Lazy<OperationBatcher<CacheWriteRequest, bool>>> _cacheWriteBatchers = new();
+        private readonly ConcurrentDictionary<Guid, Lazy<OperationBatcher<CacheWriteRequest, CacheBatchWriteResult>>> _cacheWriteBatchers = new();
 
         private readonly StoreRetryPolicy _storeRetryPolicy;
 
@@ -333,10 +333,14 @@ namespace CluedIn.Connector.FileStorage.Common.Connector
                 // Only the writes with soft delete are batched
                 if (_cacheBatchingEnabled && useSoftDelete)
                 {
-                    await GetCacheWriteBatcher(syncItem.StreamId).QueueAsync(new CacheWriteRequest(
+                    var result = await GetCacheWriteBatcher(syncItem.StreamId).QueueAsync(new CacheWriteRequest(
                         configurations.StreamCacheConnectionString,
                         tableName,
                         syncItem));
+                    if (result == CacheBatchWriteResult.NotWritten)
+                    {
+                        await WriteToCacheTableUnbatched(configurations.StreamCacheConnectionString, tableName, useSoftDelete, syncItem);
+                    }
                 }
                 else
                 {

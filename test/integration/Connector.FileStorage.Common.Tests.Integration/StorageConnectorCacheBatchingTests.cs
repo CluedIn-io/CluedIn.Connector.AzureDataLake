@@ -216,6 +216,33 @@ public class StorageConnectorCacheBatchingTests
         Assert.Equal(25, await harness.CountRowsAsync());
     }
 
+    [Fact]
+    public async Task StoreData_WithBatching_WhenABatchFails_TheWritesOfARepeatedEntityKeepTheirOrder()
+    {
+        // waits for the entities to come together, so that the failing entity and the writes of the repeated one are in one batch
+        await using var harness = CacheWriteHarness.Create(batching: true, softDelete: true, batchTimeoutMilliseconds: 100);
+        var recreated = Guid.NewGuid();
+        await StoreAllAsync(harness, Enumerable.Range(0, 5).Select(_ => CacheWriteHarness.CreateEntity(Guid.NewGuid())).Append(CacheWriteHarness.CreateEntity(recreated, persistVersion: 1, name: "original")));
+        await StoreAllAsync(harness, [CacheWriteHarness.CreateEntity(recreated, VersionChangeType.Removed, persistVersion: 2)]);
+
+        // two entities with a column the table does not have (two, so that they are written set based) fail the set based write,
+        // so every entity of the batch is written one at a time. The change only updates the recreated row when it is written after the add.
+        var entities = Enumerable.Range(0, 20).Select(_ => CacheWriteHarness.CreateEntity(Guid.NewGuid()))
+            .Prepend(CacheWriteHarness.CreateEntity(recreated, VersionChangeType.Added, persistVersion: 3, name: "added"))
+            .Append(CacheWriteHarness.CreateEntity(recreated, VersionChangeType.Changed, persistVersion: 4, name: "changed"))
+            .Append(CacheWriteHarness.CreateEntity(Guid.NewGuid(), extraColumn: "extra.column"))
+            .Append(CacheWriteHarness.CreateEntity(Guid.NewGuid(), extraColumn: "extra.column"))
+            .ToList();
+        var results = await StoreAllAsync(harness, entities);
+
+        Assert.Contains(harness.Logger.Entries, entry => entry.Level == LogLevel.Warning && entry.Message.StartsWith("Failed to write a batch"));
+        Assert.Equal(22, results.Count(result => result.State == SaveResultState.Success));
+        Assert.All(results.TakeLast(2), result => Assert.Equal(SaveResultState.ReQueue, result.State));
+        var rows = await harness.ReadRowsAsync();
+        Assert.Equal(26, rows.Count);
+        Assert.Equal("changed", (string)rows.Single(row => (Guid)row["Id"] == recreated)["Name"]);
+    }
+
     private static async Task RunScenarioAsync(CacheWriteHarness harness, List<Guid> ids)
     {
         // adds (the first wave creates the table)

@@ -23,6 +23,11 @@ namespace CluedIn.Connector.FileStorage.Common.Connector;
 // entity occurs twice in the batch) is written with the single entity path, which is also the path used when
 // batching is switched off. So the batched path never decides a corner case on its own.
 //
+// What the batch did not write is written by the caller that stored the entity, not by the batcher: the output thread
+// is free for the next batch at once, and the entities are written concurrently, as they are when batching is off.
+// Only the occurrences of an entity that occurs more than once in a batch are written by the batcher, one by one and
+// in order, as the order of those writes decides the outcome.
+//
 // Only the writes of a stream that uses soft delete are batched: a hard delete removes the row, which is not something
 // the set based statements are needed for, so those are always written with the single entity path.
 public abstract partial class StorageConnectorBase
@@ -38,6 +43,15 @@ public abstract partial class StorageConnectorBase
     {
         Upsert,
         SoftDelete,
+    }
+
+    // What the batch did with an entity
+    private enum CacheBatchWriteResult
+    {
+        Written,
+
+        // The caller is to write it with the single entity path
+        NotWritten,
     }
 
     // A class and not a record: requests are told apart by reference, as two writes of the same entity are equal in value
@@ -60,14 +74,14 @@ public abstract partial class StorageConnectorBase
         List<CacheWriteRequest> Requests,
         List<object[]> StageValues);
 
-    private OperationBatcher<CacheWriteRequest, bool> GetCacheWriteBatcher(Guid streamId)
+    private OperationBatcher<CacheWriteRequest, CacheBatchWriteResult> GetCacheWriteBatcher(Guid streamId)
     {
-        return _cacheWriteBatchers.GetOrAdd(streamId, _ => new Lazy<OperationBatcher<CacheWriteRequest, bool>>(CreateCacheWriteBatcher)).Value;
+        return _cacheWriteBatchers.GetOrAdd(streamId, _ => new Lazy<OperationBatcher<CacheWriteRequest, CacheBatchWriteResult>>(CreateCacheWriteBatcher)).Value;
     }
 
-    private OperationBatcher<CacheWriteRequest, bool> CreateCacheWriteBatcher()
+    private OperationBatcher<CacheWriteRequest, CacheBatchWriteResult> CreateCacheWriteBatcher()
     {
-        return new OperationBatcher<CacheWriteRequest, bool>(
+        return new OperationBatcher<CacheWriteRequest, CacheBatchWriteResult>(
             batchSize: Math.Max(1, _cacheBatchSize),
             inputProcessingThreadsCount: 1,
             outputProcessingThreadsCount: Math.Max(1, _cacheBatchOutputThreads),
@@ -109,7 +123,7 @@ public abstract partial class StorageConnectorBase
         return histogram;
     }
 
-    private async Task<IList<OperationResult<bool>>> WriteCacheBatch(IList<CacheWriteRequest> requests)
+    private async Task<IList<OperationResult<CacheBatchWriteResult>>> WriteCacheBatch(IList<CacheWriteRequest> requests)
     {
         // The batcher's own tasks never run inside a caller's transaction, and the writes below manage theirs.
         using var suppressAmbientTransaction = new TransactionScope(TransactionScopeOption.Suppress, TransactionScopeAsyncFlowOption.Enabled);
@@ -120,22 +134,31 @@ public abstract partial class StorageConnectorBase
         return await WriteCacheTableRequests(requests, requests[0].ConnectionString, requests[0].TableName);
     }
 
-    private async Task<IList<OperationResult<bool>>> WriteCacheTableRequests(
+    private async Task<IList<OperationResult<CacheBatchWriteResult>>> WriteCacheTableRequests(
         IList<CacheWriteRequest> requests,
         string connectionString,
         string tableName)
     {
-        var results = new Dictionary<CacheWriteRequest, OperationResult<bool>>(requests.Count);
+        var results = new Dictionary<CacheWriteRequest, OperationResult<CacheBatchWriteResult>>(requests.Count);
 
         // Only the first occurrence of an entity is written set based. Later occurrences are written afterwards,
         // one by one and in order, so the last write of an entity still wins, as it does without batching. An entity
         // rarely occurs twice in a batch, so the occurrences are not reduced to the newest one.
         var seenEntityIds = new HashSet<Guid>();
+        var repeatedEntityIds = new HashSet<Guid>();
         var firstOccurrences = new List<CacheWriteRequest>();
         var laterOccurrences = new List<CacheWriteRequest>();
         foreach (var request in requests)
         {
-            (seenEntityIds.Add(request.EntityId) ? firstOccurrences : laterOccurrences).Add(request);
+            if (seenEntityIds.Add(request.EntityId))
+            {
+                firstOccurrences.Add(request);
+            }
+            else
+            {
+                repeatedEntityIds.Add(request.EntityId);
+                laterOccurrences.Add(request);
+            }
         }
 
         var writeOneByOne = new List<CacheWriteRequest>();
@@ -160,24 +183,24 @@ public abstract partial class StorageConnectorBase
                 var notWrittenRequests = notWritten.ToHashSet();
                 foreach (var request in setBasedGroups.SelectMany(group => group.Requests).Where(request => !notWrittenRequests.Contains(request)))
                 {
-                    results[request] = new OperationResult<bool>(true, null);
+                    results[request] = new OperationResult<CacheBatchWriteResult>(CacheBatchWriteResult.Written, null);
                 }
 
                 writeOneByOne.AddRange(notWritten);
             }
             catch (Exception ex)
             {
-                // The transaction was rolled back, so nothing of this batch was written. Writing the entities one by one
+                // The transaction was rolled back, so nothing of this batch was written. Writing the entities one at a time
                 // gives each its own outcome, and creates the table when that is why this failed.
                 if (ex is SqlException sqlException && sqlException.IsTableNotFoundException())
                 {
-                    _logger.LogDebug("Table {TableName} does not exist. Writing the batch one entity at a time.", tableName);
+                    _logger.LogDebug("Table {TableName} does not exist. Writing the entities of the batch one at a time.", tableName);
                 }
                 else
                 {
                     _logger.LogWarning(
                         ex,
-                        "Failed to write a batch of {Count} entities to cache table {TableName}. Writing them one entity at a time.",
+                        "Failed to write a batch of {Count} entities to cache table {TableName}. Writing them one at a time.",
                         setBasedGroups.Sum(group => group.Requests.Count),
                         tableName);
                 }
@@ -186,16 +209,23 @@ public abstract partial class StorageConnectorBase
             }
         }
 
-        foreach (var request in writeOneByOne.Concat(laterOccurrences))
+        foreach (var request in writeOneByOne.Where(request => !repeatedEntityIds.Contains(request.EntityId)))
+        {
+            results[request] = new OperationResult<CacheBatchWriteResult>(CacheBatchWriteResult.NotWritten, null);
+        }
+
+        // In the order of the batch, as the occurrences of an entity were queued
+        var repeatedNotWritten = writeOneByOne.Concat(laterOccurrences).Where(request => repeatedEntityIds.Contains(request.EntityId)).ToHashSet();
+        foreach (var request in requests.Where(repeatedNotWritten.Contains))
         {
             try
             {
                 await WriteToCacheTableUnbatched(request.ConnectionString, request.TableName, useSoftDelete: true, request.Item);
-                results[request] = new OperationResult<bool>(true, null);
+                results[request] = new OperationResult<CacheBatchWriteResult>(CacheBatchWriteResult.Written, null);
             }
             catch (Exception ex)
             {
-                results[request] = new OperationResult<bool>(false, ex);
+                results[request] = new OperationResult<CacheBatchWriteResult>(default, ex);
             }
         }
 
