@@ -4,6 +4,8 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Net.Http;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -13,6 +15,7 @@ using CluedIn.Core.Connectors;
 using CluedIn.Core.Data;
 using CluedIn.Core.Data.Parts;
 using CluedIn.Core.Data.Vocabularies;
+using CluedIn.Core.Processing;
 using CluedIn.Core.Streams.Models;
 
 using Microsoft.Data.SqlClient;
@@ -42,6 +45,10 @@ public partial class AzureDataLakeConnectorTests
             return;
         }
 
+        // SqlClient needs an extension package for Authentication=Active Directory Managed Identity, so the token of the managed
+        // identity of the machine (an Azure VM) is got here
+        SqlAuthenticationProvider.SetProvider(SqlAuthenticationMethod.ActiveDirectoryManagedIdentity, new ManagedIdentityTokenProvider());
+
         var writerCount = GetSetting("EXPORTLOAD_WRITERS", 80);
         var ioThreadCount = GetSetting("EXPORTLOAD_IO_THREADS", 8);
         var padding = new string('p', GetSetting("EXPORTLOAD_PADDING", 2000));
@@ -61,7 +68,7 @@ public partial class AzureDataLakeConnectorTests
         // the first entity creates the table through the connector, the rest are copies of it with other ids
         var template = CreateLoadEntity(Guid.NewGuid(), 1, VersionChangeType.Added, padding);
         var templateResult = await connector.StoreData(setupResult.Context, setupResult.StreamModel, template);
-        Assert.Equal(SaveResultState.Success, templateResult.State);
+        Assert.True(templateResult.State == SaveResultState.Success, string.Join(Environment.NewLine, templateResult.Exceptions.Select(x => x.ToString())));
         var fillWatch = Stopwatch.StartNew();
         await FillAsync(connectionString, tableName, template.EntityId, rowCount - 1);
         var ids = await LoadIdsAsync(connectionString, tableName);
@@ -169,6 +176,25 @@ public partial class AzureDataLakeConnectorTests
     }
 
     private sealed record StoreSample(long Start, long End, string Error);
+
+    private sealed class ManagedIdentityTokenProvider : SqlAuthenticationProvider
+    {
+        private static readonly HttpClient _client = new();
+
+        public override bool IsSupported(SqlAuthenticationMethod authenticationMethod) => authenticationMethod == SqlAuthenticationMethod.ActiveDirectoryManagedIdentity;
+
+        public override async Task<SqlAuthenticationToken> AcquireTokenAsync(SqlAuthenticationParameters parameters)
+        {
+            var resource = parameters.Resource.TrimEnd('/') + "/";
+            using var request = new HttpRequestMessage(HttpMethod.Get, $"http://169.254.169.254/metadata/identity/oauth2/token?api-version=2018-02-01&resource={Uri.EscapeDataString(resource)}");
+            request.Headers.Add("Metadata", "true");
+            using var response = await _client.SendAsync(request);
+            response.EnsureSuccessStatusCode();
+            using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+            var expiresOn = DateTimeOffset.FromUnixTimeSeconds(long.Parse(json.RootElement.GetProperty("expires_on").GetString()));
+            return new SqlAuthenticationToken(json.RootElement.GetProperty("access_token").GetString(), expiresOn);
+        }
+    }
 
     private void Log(string message)
     {
