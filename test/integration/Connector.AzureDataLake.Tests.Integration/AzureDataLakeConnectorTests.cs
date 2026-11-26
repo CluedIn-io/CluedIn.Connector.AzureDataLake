@@ -26,7 +26,7 @@ using Xunit;
 
 namespace CluedIn.Connector.AzureDataLake.Tests.Integration;
 
-public class AzureDataLakeConnectorTests : DataLakeConnectorTestsBase<AzureDataLakeConnector, AzureDataLakeStorageFactory, IAzureDataLakeConfigurationConstants>
+public partial class AzureDataLakeConnectorTests : DataLakeConnectorTestsBase<AzureDataLakeConnector, AzureDataLakeStorageFactory, IAzureDataLakeConfigurationConstants>
 {
     protected override Guid StorageProviderId => AzureDataLakeConfigurationConstants.DataLakeProviderId;
 
