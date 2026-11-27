@@ -219,6 +219,20 @@ internal abstract class StorageExportEntitiesJobBase : StorageJobBase
         var commandTimeoutInSeconds = ConfigurationManagerEx.AppSettings.GetValue(
             _dataLakeConstants.ExportCommandTimeoutKeyName,
             _dataLakeConstants.ExportCommandTimeoutDefaultValue);
+
+        // From the first read of the cache table until the full read has ended, the writers into it are asked to slow down,
+        // so that the reads get more of the database.
+        var throttleRequestIntervalMilliseconds = ConfigurationManagerEx.AppSettings.GetValue(
+            _dataLakeConstants.ThrottleStreamCacheRequestIntervalKeyName,
+            _dataLakeConstants.ThrottleStreamCacheRequestIntervalDefaultValue);
+        await using var streamCacheThrottleRequester = StreamCacheThrottleRequester.Start(
+            context.ApplicationContext.System.Events,
+            _timeProvider,
+            context.Log,
+            streamModel.OrganizationId,
+            streamId,
+            TimeSpan.FromMilliseconds(throttleRequestIntervalMilliseconds));
+
         var getDataCommandWithLimit = GetDataSql(exportConnection, asOfTime, tableName, validFrom, commandTimeoutInSeconds, limit: 1);
         var hasData = false;
         try
@@ -289,6 +303,7 @@ internal abstract class StorageExportEntitiesJobBase : StorageJobBase
 
         // ends the transaction of the read, the history is not updated in it
         await snapshotReader.DisposeAsync();
+        await streamCacheThrottleRequester.DisposeAsync();
 
         await UpdateHistoryWithStatus(CompleteStatus, totalRows: totalRows);
         context.Log.LogInformation(

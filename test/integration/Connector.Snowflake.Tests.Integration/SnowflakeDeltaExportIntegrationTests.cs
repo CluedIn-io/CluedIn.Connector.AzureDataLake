@@ -643,6 +643,12 @@ public class SnowflakeDeltaExportIntegrationTests
         constantsMock.Setup(x => x.StoreRetryDelayKeyName).Returns("StoreRetryDelay");
         constantsMock.Setup(x => x.ExportCommandTimeoutKeyName).Returns("ExportCommandTimeout");
         constantsMock.Setup(x => x.ExportCommandTimeoutDefaultValue).Returns(600);
+        constantsMock.Setup(x => x.ThrottleStreamCacheWriteDelayKeyName).Returns("ThrottleStreamCacheWriteDelay");
+        constantsMock.Setup(x => x.ThrottleStreamCacheWriteDelayDefaultValue).Returns(10_000);
+        constantsMock.Setup(x => x.ThrottleStreamCacheDurationKeyName).Returns("ThrottleStreamCacheDuration");
+        constantsMock.Setup(x => x.ThrottleStreamCacheDurationDefaultValue).Returns(30_000);
+        constantsMock.Setup(x => x.ThrottleStreamCacheRequestIntervalKeyName).Returns("ThrottleStreamCacheRequestInterval");
+        constantsMock.Setup(x => x.ThrottleStreamCacheRequestIntervalDefaultValue).Returns(25_000);
         constantsMock.Setup(x => x.ProviderId).Returns(SnowflakeConfigurationConstants.SnowflakeProviderId);
 
         var tableName = tableNamePattern ?? $"CLUEDIN_DELTA_TEST_{Guid.NewGuid():N}".ToUpperInvariant();

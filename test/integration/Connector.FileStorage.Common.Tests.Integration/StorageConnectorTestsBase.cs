@@ -213,6 +213,12 @@ public abstract partial class StorageConnectorTestsBase<TConnector, TClientFacto
         constants.Setup(x => x.StoreRetryDelayKeyName).Returns("StoreRetryDelay");
         constants.Setup(x => x.ExportCommandTimeoutKeyName).Returns("ExportCommandTimeout");
         constants.Setup(x => x.ExportCommandTimeoutDefaultValue).Returns(600);
+        constants.Setup(x => x.ThrottleStreamCacheWriteDelayKeyName).Returns("ThrottleStreamCacheWriteDelay");
+        constants.Setup(x => x.ThrottleStreamCacheWriteDelayDefaultValue).Returns(10_000);
+        constants.Setup(x => x.ThrottleStreamCacheDurationKeyName).Returns("ThrottleStreamCacheDuration");
+        constants.Setup(x => x.ThrottleStreamCacheDurationDefaultValue).Returns(30_000);
+        constants.Setup(x => x.ThrottleStreamCacheRequestIntervalKeyName).Returns("ThrottleStreamCacheRequestInterval");
+        constants.Setup(x => x.ThrottleStreamCacheRequestIntervalDefaultValue).Returns(25_000);
         constants.Setup(x => x.ProviderId).Returns(StorageProviderId);
         return constants;
     }

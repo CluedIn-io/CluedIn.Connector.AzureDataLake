@@ -103,6 +103,9 @@ internal sealed class CacheWriteHarness : IAsyncDisposable
         constants.Setup(x => x.StoreRetryCountDefaultValue).Returns(storeRetryCount);
         constants.Setup(x => x.StoreRetryDelayKeyName).Returns("StoreRetryDelay");
         constants.Setup(x => x.StoreRetryDelayDefaultValue).Returns(storeRetryDelayMilliseconds);
+        constants.Setup(x => x.ThrottleStreamCacheWriteDelayKeyName).Returns("ThrottleStreamCacheWriteDelay");
+        constants.Setup(x => x.ThrottleStreamCacheDurationKeyName).Returns("ThrottleStreamCacheDuration");
+        constants.Setup(x => x.ThrottleStreamCacheRequestIntervalKeyName).Returns("ThrottleStreamCacheRequestInterval");
 
         var configuration = new TestStorageConfiguration(connectionString, softDelete);
         var storageFactory = new Mock<IStorageFactory>();
