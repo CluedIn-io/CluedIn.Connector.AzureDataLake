@@ -211,6 +211,8 @@ public abstract partial class StorageConnectorTestsBase<TConnector, TClientFacto
         constants.Setup(x => x.HealthCheckErrorLogIntervalDefaultValue).Returns(0);
         constants.Setup(x => x.StoreRetryCountKeyName).Returns("StoreRetryCount");
         constants.Setup(x => x.StoreRetryDelayKeyName).Returns("StoreRetryDelay");
+        constants.Setup(x => x.ExportCommandTimeoutKeyName).Returns("ExportCommandTimeout");
+        constants.Setup(x => x.ExportCommandTimeoutDefaultValue).Returns(600);
         constants.Setup(x => x.ProviderId).Returns(StorageProviderId);
         return constants;
     }
