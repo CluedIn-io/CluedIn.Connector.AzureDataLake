@@ -178,6 +178,12 @@ public class StoreRetryPolicyTests
     [InlineData(40501)]
     [InlineData(40613)]
     [InlineData(49918)]
+    [InlineData(10928)] // the resource limit of the database was reached
+    [InlineData(10936)] // the resource limit of the elastic pool was reached
+    [InlineData(926)] // the database is marked suspect during a reconfiguration
+    [InlineData(4011)] // the MARS TDS header contained errors
+    [InlineData(4221)] // the read-secondary replica is not available for login yet
+    [InlineData(615)] // the database ID could not be found (a stale cache after a failover)
     public void IsTransientSqlErrorNumber_ForAnErrorThatCanGoAwayOnItsOwn_IsTrue(int number)
     {
         Assert.True(StoreRetryPolicy.IsTransientSqlErrorNumber(number));

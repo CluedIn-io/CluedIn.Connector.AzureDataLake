@@ -23,6 +23,7 @@ namespace CluedIn.Connector.FileStorage.Common.Connector;
 internal sealed class StoreRetryPolicy
 {
     // The numbers of the SQL Server errors that can go away on their own. Others are not retried: they are what retrying cannot fix.
+    // The SQL Server error numbers that CluedIn.Core's ExceptionHelper.ShouldRequeue treats as transient are all here too.
     private static readonly HashSet<int> _transientSqlErrorNumbers =
     [
         -2, // The timeout period elapsed (a command or a connection timeout)
@@ -40,6 +41,7 @@ internal sealed class StoreRetryPolicy
         10061, // The connection was refused (the server may be restarting)
         11001, // The host is not known (the name of the server could not be resolved, for example a DNS failure)
         10928, // The resource limit of the Azure SQL database was reached
+        10936, // The resource limit of the Azure SQL elastic pool was reached
         10929, // The Azure SQL database is too busy
         40143, // The Azure SQL connection could not be initialized
         40197, // The Azure SQL service had an error processing the request
@@ -48,6 +50,10 @@ internal sealed class StoreRetryPolicy
         49918, // Azure SQL cannot process the request, not enough resources
         49919, // Azure SQL cannot process the create or update request, too many operations
         49920, // Azure SQL cannot process the request, too many operations
+        926, // The database cannot be opened, it is marked suspect (logged for a short time during a reconfiguration)
+        4011, // The MARS TDS header contained errors
+        4221, // The login to a read-secondary replica failed, the replica is not available yet (it was recycled)
+        615, // The database ID could not be found (the cache of the server is stale after a detach or a failover)
     ];
 
     private readonly Func<TimeSpan, Task> _delay;
