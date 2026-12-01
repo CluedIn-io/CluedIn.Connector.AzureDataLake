@@ -14,9 +14,11 @@ namespace CluedIn.Connector.FileStorage.Common.Connector;
 /// Retries the write of an entity that failed, a number of times and with a delay before each retry, before the failure is
 /// returned to the pipeline (as a ReQueue). Both are settings of the connector (see
 /// <see cref="IStorageConfigurationConstants.StoreRetryCountKeyName"/> and <see cref="IStorageConfigurationConstants.StoreRetryDelayKeyName"/>).
-/// Only a failure that can go away on its own is retried: a SQL Server error that is transient (a timeout, a deadlock, a
+/// Only a failure that can go away on its own is retried: a SQL Server error that is transient (a timeout, a
 /// connection that was lost or could not be made, a server that is busy or failing over, see <see cref="IsTransientSqlErrorNumber"/>
 /// <see cref="IsConnectionFailure"/> and <see cref="IsNetworkFailure"/>).
+/// A deadlock or a lock timeout is not retried, it is requeued at once so that the entity is read again (see
+/// <see cref="_transientSqlErrorNumbers"/>).
 /// What retrying cannot fix (a login or permission that is refused, a database or object that is not there, an invalid
 /// statement, a violated constraint, a value that does not convert) and what is not a SQL Server error is returned at once.
 /// </summary>
@@ -24,12 +26,14 @@ internal sealed class StoreRetryPolicy
 {
     // The numbers of the SQL Server errors that can go away on their own. Others are not retried: they are what retrying cannot fix.
     // The SQL Server error numbers that CluedIn.Core's ExceptionHelper.ShouldRequeue treats as transient are all here too.
+    // A deadlock (1205) and a lock timeout (1222) are not retried, they are returned as a ReQueue at once: they mean another writer
+    // holds the same row, and a retry writes the same data again later. In hard-delete mode the write has no version check, so a
+    // retry could overwrite the newer version that other writer stored (or insert again a row it deleted). A ReQueue reads the
+    // entity again.
     private static readonly HashSet<int> _transientSqlErrorNumbers =
     [
         -2, // The timeout period elapsed (a command or a connection timeout)
         258, // The wait operation timed out
-        1205, // Chosen as the victim of a deadlock
-        1222, // The lock request timeout was exceeded
         -1, // A network-related or instance-specific error (the server could not be reached)
         2, // The server was not found or was not accessible
         53, // The network path was not found

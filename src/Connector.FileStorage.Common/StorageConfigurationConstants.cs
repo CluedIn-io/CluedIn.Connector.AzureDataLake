@@ -114,7 +114,7 @@ public abstract class StorageConfigurationConstants : ConfigurationConstantsBase
 
     /// <summary>
     /// Environment key name for how many times the write of an entity is retried when it fails with a transient SQL Server error
-    /// (a timeout, a deadlock, a lost connection and the like), before it is returned to the pipeline as a ReQueue. 0 turns retrying off.
+    /// (a timeout, a lost connection, a busy server and the like), before it is returned to the pipeline as a ReQueue. 0 turns retrying off.
     /// </summary>
     public string StoreRetryCountKeyName => $"Streams.{CacheKeyword}.StoreRetry.Count";
 

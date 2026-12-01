@@ -165,8 +165,6 @@ public class StoreRetryPolicyTests
 
     [Theory]
     [InlineData(-2)] // timeout
-    [InlineData(1205)] // deadlock victim
-    [InlineData(1222)] // lock timeout
     [InlineData(-1)] // network-related error
     [InlineData(53)]
     [InlineData(64)]
@@ -190,6 +188,10 @@ public class StoreRetryPolicyTests
     }
 
     [Theory]
+    // A deadlock or a lock timeout means another writer holds the same row. A retry would write the same data again later, which
+    // (without a version check, in hard-delete mode) can overwrite that writer's newer version, so it is requeued instead.
+    [InlineData(1205)] // deadlock victim
+    [InlineData(1222)] // lock timeout
     [InlineData(18456)] // login failed
     [InlineData(4060)] // cannot open the database
     [InlineData(229)] // permission denied
