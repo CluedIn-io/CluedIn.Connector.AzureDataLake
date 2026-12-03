@@ -4,8 +4,8 @@ namespace CluedIn.Connector.FileStorage.Common;
 
 /// <summary>
 /// Reads the settings of the connectors. The key names and the default values come from the connector's configuration constants
-/// (for example <see cref="IStorageConfigurationConstants.CacheBatchSizeKeyName"/> and
-/// <see cref="IStorageConfigurationConstants.CacheBatchSizeDefaultValue"/>), and every connector reads them through here.
+/// (for example <see cref="IStorageConfigurationConstants.StoreRetryCountKeyName"/> and
+/// <see cref="IStorageConfigurationConstants.StoreRetryCountDefaultValue"/>), and every connector reads them through here.
 /// </summary>
 public static class ConfigurationHelper
 {
