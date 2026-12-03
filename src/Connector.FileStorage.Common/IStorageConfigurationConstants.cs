@@ -84,5 +84,36 @@ namespace CluedIn.Connector.FileStorage.Common
         /// Default value for the number of threads that write batches of entities to the stream cache at the same time.
         /// </summary>
         int CacheBatchOutputThreadsDefaultValue { get; }
+
+        /// <summary>
+        /// Environment key name for how many times the write of an entity is retried when it fails with a transient SQL Server error
+        /// (a timeout, a lost connection, a busy server and the like), before it is returned to the pipeline as a ReQueue. 0 turns retrying off.
+        /// </summary>
+        string StoreRetryCountKeyName { get; }
+
+        /// <summary>
+        /// Default value for how many times the write of an entity is retried.
+        /// </summary>
+        int StoreRetryCountDefaultValue { get; }
+
+        /// <summary>
+        /// Environment key name for the delay, in milliseconds, before each retry of the write of an entity.
+        /// </summary>
+        string StoreRetryDelayKeyName { get; }
+
+        /// <summary>
+        /// Default value for the delay before each retry of the write of an entity, in milliseconds.
+        /// </summary>
+        int StoreRetryDelayDefaultValue { get; }
+
+        /// <summary>
+        /// Environment key name for the longest a read of the cache table may wait for the server when exporting.
+        /// </summary>
+        string ExportCommandTimeoutKeyName { get; }
+
+        /// <summary>
+        /// Default value for the export command timeout in seconds (0 waits without a limit).
+        /// </summary>
+        int ExportCommandTimeoutDefaultValue { get; }
     }
 }
