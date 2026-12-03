@@ -260,6 +260,20 @@ internal abstract class StorageExportEntitiesJobBase : StorageJobBase
             initializeScope.Complete();
         }
 
+        // Until the full read of the cache table has ended, the writers into it are asked to slow down, so that the read gets
+        // more of the database. Only once the export is not skipped: a request can't be withdrawn, it slows down the writes for
+        // the whole throttle duration.
+        var throttleRequestIntervalMilliseconds = ConfigurationManagerEx.AppSettings.GetValue(
+            _dataLakeConstants.ThrottleStreamCacheRequestIntervalKeyName,
+            _dataLakeConstants.ThrottleStreamCacheRequestIntervalDefaultValue);
+        await using var streamCacheThrottleRequester = StreamCacheThrottleRequester.Start(
+            context.ApplicationContext.System.Events,
+            _timeProvider,
+            context.Log,
+            streamModel.OrganizationId,
+            streamId,
+            TimeSpan.FromMilliseconds(throttleRequestIntervalMilliseconds));
+
         // The full table is read in a transaction of the export connection, for the table and its history table to be read as of
         // the same moment. With snapshot isolation it does not block the entity writes.
         await using var snapshotReader = await SnapshotSqlDataReader.OpenAsync(
@@ -289,6 +303,7 @@ internal abstract class StorageExportEntitiesJobBase : StorageJobBase
 
         // ends the transaction of the read, the history is not updated in it
         await snapshotReader.DisposeAsync();
+        await streamCacheThrottleRequester.DisposeAsync();
 
         await UpdateHistoryWithStatus(CompleteStatus, totalRows: totalRows);
         context.Log.LogInformation(
