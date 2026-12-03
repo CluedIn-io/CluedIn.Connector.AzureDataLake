@@ -216,7 +216,7 @@ internal abstract class StorageExportEntitiesJobBase : StorageJobBase
         var validFrom = shouldProduceDelta ? exportJobData.LastExportedFile?.DataTime : null;
 
         // Per call (ExecuteReader, each Read), not for the whole export.
-        var commandTimeoutInSeconds = ConfigurationManagerEx.AppSettings.GetValue(
+        var commandTimeoutInSeconds = ConfigurationHelper.GetValue(
             _dataLakeConstants.ExportCommandTimeoutKeyName,
             _dataLakeConstants.ExportCommandTimeoutDefaultValue);
         var getDataCommandWithLimit = GetDataSql(exportConnection, asOfTime, tableName, validFrom, commandTimeoutInSeconds, limit: 1);
