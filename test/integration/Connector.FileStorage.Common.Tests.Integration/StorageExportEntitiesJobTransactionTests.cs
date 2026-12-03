@@ -155,6 +155,28 @@ public class StorageExportEntitiesJobTransactionTests
     }
 
     [Fact]
+    public async Task Export_WhenSkipped_DoesNotAskTheWritersToSlowDown()
+    {
+        // A request can't be withdrawn, so one sent before the export knew it would skip would slow down the writes for the
+        // whole throttle duration for nothing.
+        await using var harness = await ExportHarness.CreateAsync(throttleRequestIntervalMilliseconds: 100);
+        var cacheTableName = CacheTableHelper.GetCacheTableName(harness.StreamId);
+        await harness.ExecuteAsync(
+            $"""
+            ALTER TABLE dbo.[{cacheTableName}] SET (SYSTEM_VERSIONING = OFF);
+            DROP TABLE [{cacheTableName}];
+            DROP TABLE [{cacheTableName}_History];
+            """);
+
+        var result = await harness.RunExportAsync();
+        await Task.Delay(TimeSpan.FromMilliseconds(300));
+
+        Assert.False(result.HasExported);
+        Assert.Equal(StorageExportEntitiesJobBase.TableNotFoundReason, result.Reason);
+        Assert.Empty(harness.ThrottleRequests);
+    }
+
+    [Fact]
     public async Task Export_WhenWritingFails_MarksHistoryFailed_AndRethrows()
     {
         await using var harness = await ExportHarness.CreateAsync();

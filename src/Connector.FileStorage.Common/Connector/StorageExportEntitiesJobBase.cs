@@ -219,20 +219,6 @@ internal abstract class StorageExportEntitiesJobBase : StorageJobBase
         var commandTimeoutInSeconds = ConfigurationManagerEx.AppSettings.GetValue(
             _dataLakeConstants.ExportCommandTimeoutKeyName,
             _dataLakeConstants.ExportCommandTimeoutDefaultValue);
-
-        // From the first read of the cache table until the full read has ended, the writers into it are asked to slow down,
-        // so that the reads get more of the database.
-        var throttleRequestIntervalMilliseconds = ConfigurationManagerEx.AppSettings.GetValue(
-            _dataLakeConstants.ThrottleStreamCacheRequestIntervalKeyName,
-            _dataLakeConstants.ThrottleStreamCacheRequestIntervalDefaultValue);
-        await using var streamCacheThrottleRequester = StreamCacheThrottleRequester.Start(
-            context.ApplicationContext.System.Events,
-            _timeProvider,
-            context.Log,
-            streamModel.OrganizationId,
-            streamId,
-            TimeSpan.FromMilliseconds(throttleRequestIntervalMilliseconds));
-
         var getDataCommandWithLimit = GetDataSql(exportConnection, asOfTime, tableName, validFrom, commandTimeoutInSeconds, limit: 1);
         var hasData = false;
         try
@@ -273,6 +259,20 @@ internal abstract class StorageExportEntitiesJobBase : StorageJobBase
             await InitializeOutputTargetAsync(context, exportConnection, exportJobData, storageClient);
             initializeScope.Complete();
         }
+
+        // Until the full read of the cache table has ended, the writers into it are asked to slow down, so that the read gets
+        // more of the database. Only once the export is not skipped: a request can't be withdrawn, it slows down the writes for
+        // the whole throttle duration.
+        var throttleRequestIntervalMilliseconds = ConfigurationManagerEx.AppSettings.GetValue(
+            _dataLakeConstants.ThrottleStreamCacheRequestIntervalKeyName,
+            _dataLakeConstants.ThrottleStreamCacheRequestIntervalDefaultValue);
+        await using var streamCacheThrottleRequester = StreamCacheThrottleRequester.Start(
+            context.ApplicationContext.System.Events,
+            _timeProvider,
+            context.Log,
+            streamModel.OrganizationId,
+            streamId,
+            TimeSpan.FromMilliseconds(throttleRequestIntervalMilliseconds));
 
         // The full table is read in a transaction of the export connection, for the table and its history table to be read as of
         // the same moment. With snapshot isolation it does not block the entity writes.
