@@ -43,10 +43,22 @@ internal sealed class CacheWriteHarness : IAsyncDisposable
     private readonly TestStorageConnector _connector;
     private readonly StreamModel _streamModel;
     private readonly bool _isConnectionStringOverridden;
+    private readonly Clock _clock;
+    private readonly Func<Func<ThrottleStreamCacheRequestedEvent, Task>> _getThrottleRequestHandler;
 
-    private CacheWriteHarness(TestStorageConnector connector, StreamModel streamModel, CapturingLogger logger, string connectionString, bool softDelete, bool isConnectionStringOverridden)
+    private CacheWriteHarness(
+        TestStorageConnector connector,
+        StreamModel streamModel,
+        CapturingLogger logger,
+        string connectionString,
+        bool softDelete,
+        bool isConnectionStringOverridden,
+        Clock clock,
+        Func<Func<ThrottleStreamCacheRequestedEvent, Task>> getThrottleRequestHandler)
     {
         _isConnectionStringOverridden = isConnectionStringOverridden;
+        _clock = clock;
+        _getThrottleRequestHandler = getThrottleRequestHandler;
         _connector = connector;
         _streamModel = streamModel;
         Logger = logger;
@@ -73,21 +85,47 @@ internal sealed class CacheWriteHarness : IAsyncDisposable
 
     public Guid StreamId => _streamModel.Id;
 
+    public Guid OrganizationId => _streamModel.OrganizationId;
+
     public string TableName => CacheTableHelper.GetCacheTableName(StreamId);
 
-    public static CacheWriteHarness Create(bool softDelete, string connectionString = null, int storeRetryCount = 0, int storeRetryDelayMilliseconds = 0)
+    /// <summary>The time the connector sees. It only moves when a test moves it.</summary>
+    public DateTimeOffset Now
+    {
+        get => _clock.Now;
+        set => _clock.Now = value;
+    }
+
+    /// <param name="throttleWriteDelayMilliseconds">How long a write waits while its stream is throttled. 0 never throttles.</param>
+    /// <param name="throttleDurationMilliseconds">How long after a throttle request the writes of its stream wait.</param>
+    public static CacheWriteHarness Create(
+        bool softDelete,
+        string connectionString = null,
+        int storeRetryCount = 0,
+        int storeRetryDelayMilliseconds = 0,
+        int throttleWriteDelayMilliseconds = 0,
+        int throttleDurationMilliseconds = 0)
     {
         var isConnectionStringOverridden = connectionString != null;
         connectionString ??= StreamCacheConnectionString
             ?? throw new InvalidOperationException("INTEGRATIONTEST_STREAMCACHE environment variable is not set.");
 
+        // The connector subscribes to the throttle requests the exports send through the event bus; a test delivers them.
+        Func<ThrottleStreamCacheRequestedEvent, Task> throttleRequestHandler = null;
+        var systemEvents = new Mock<ISystemEvents>();
+        systemEvents
+            .Setup(x => x.SubscribeAsync(It.IsAny<Func<ThrottleStreamCacheRequestedEvent, Task>>()))
+            .Callback<Func<ThrottleStreamCacheRequestedEvent, Task>>(handler => throttleRequestHandler = handler)
+            .Returns(new Mock<IDisposable>().Object);
+
         var container = new WindsorContainer();
-        container.Register(Component.For<ISystemEvents>().Instance(new Mock<ISystemEvents>().Object));
+        container.Register(Component.For<ISystemEvents>().Instance(systemEvents.Object));
         container.Register(Component.For<SystemContext>().Instance(new SystemContext(container)));
         var applicationContext = new ApplicationContext(container);
 
+        var clock = new Clock { Now = _now };
         var timeProvider = new Mock<ITimeProvider>();
-        timeProvider.Setup(x => x.GetUtcNow()).Returns(_now);
+        timeProvider.Setup(x => x.GetUtcNow()).Returns(() => clock.Now);
 
         var constants = new Mock<IStorageConfigurationConstants>();
         constants.Setup(x => x.ProviderId).Returns(_providerDefinitionId);
@@ -104,7 +142,9 @@ internal sealed class CacheWriteHarness : IAsyncDisposable
         constants.Setup(x => x.StoreRetryDelayKeyName).Returns("StoreRetryDelay");
         constants.Setup(x => x.StoreRetryDelayDefaultValue).Returns(storeRetryDelayMilliseconds);
         constants.Setup(x => x.ThrottleStreamCacheWriteDelayKeyName).Returns("ThrottleStreamCacheWriteDelay");
+        constants.Setup(x => x.ThrottleStreamCacheWriteDelayDefaultValue).Returns(throttleWriteDelayMilliseconds);
         constants.Setup(x => x.ThrottleStreamCacheDurationKeyName).Returns("ThrottleStreamCacheDuration");
+        constants.Setup(x => x.ThrottleStreamCacheDurationDefaultValue).Returns(throttleDurationMilliseconds);
         constants.Setup(x => x.ThrottleStreamCacheRequestIntervalKeyName).Returns("ThrottleStreamCacheRequestInterval");
 
         var configuration = new TestStorageConfiguration(connectionString, softDelete);
@@ -128,10 +168,33 @@ internal sealed class CacheWriteHarness : IAsyncDisposable
             OrganizationId = Guid.NewGuid(),
         };
 
-        return new CacheWriteHarness(connector, streamModel, logger, connectionString, softDelete, isConnectionStringOverridden);
+        return new CacheWriteHarness(
+            connector,
+            streamModel,
+            logger,
+            connectionString,
+            softDelete,
+            isConnectionStringOverridden,
+            clock,
+            () => throttleRequestHandler);
     }
 
     public Task<SaveResult> StoreAsync(ConnectorEntityData entity) => _connector.StoreData(null, _streamModel, entity);
+
+    /// <summary>
+    /// Delivers a throttle request to the connector, as the event bus does when an export sends one, made now.
+    /// </summary>
+    public Task ReceiveThrottleRequestAsync(Guid organizationId, Guid streamId)
+    {
+        var handler = _getThrottleRequestHandler()
+            ?? throw new InvalidOperationException("The connector did not subscribe to the throttle requests.");
+        return handler(new ThrottleStreamCacheRequestedEvent
+        {
+            OrganizationId = organizationId,
+            StreamId = streamId,
+            RequestedAt = Now,
+        });
+    }
 
     /// <summary>
     /// An entity with a column of each of the types the cache table has to cope with.
@@ -244,6 +307,11 @@ internal sealed class CacheWriteHarness : IAsyncDisposable
         }
 
         protected override Type ExportJobType => typeof(object);
+    }
+
+    private sealed class Clock
+    {
+        public DateTimeOffset Now { get; set; }
     }
 
     private sealed class TestStorageConfiguration : IStorageConfiguration
