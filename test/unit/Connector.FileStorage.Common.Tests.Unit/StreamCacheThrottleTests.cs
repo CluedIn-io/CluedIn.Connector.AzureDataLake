@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -139,6 +140,51 @@ public class StreamCacheThrottleTests
     }
 
     [Fact]
+    public void Request_ExpiredRequestsOfStreamsWithoutWrites_AreRemoved()
+    {
+        // arrange
+        var timeProvider = new SettableTimeProvider(RequestedAt);
+        var throttle = new StreamCacheThrottle(timeProvider, WriteDelay, Duration);
+        throttle.Request(CreateRequest(RequestedAt));
+
+        // act
+        timeProvider.Now = RequestedAt + Duration;
+        throttle.Request(new ThrottleStreamCacheRequestedEvent
+        {
+            OrganizationId = _organizationId,
+            StreamId = Guid.NewGuid(),
+            RequestedAt = timeProvider.Now,
+        });
+
+        // assert
+        Assert.Equal(1, throttle.Count);
+        Assert.Equal(TimeSpan.Zero, throttle.GetWriteDelay(_organizationId, _streamId));
+    }
+
+    [Fact]
+    public void Request_RenewedRequest_IsNotRemovedWithTheExpiredOnes()
+    {
+        // arrange
+        var timeProvider = new SettableTimeProvider(RequestedAt);
+        var throttle = new StreamCacheThrottle(timeProvider, WriteDelay, Duration);
+        throttle.Request(CreateRequest(RequestedAt));
+        throttle.Request(CreateRequest(RequestedAt + TimeSpan.FromSeconds(25)));
+
+        // act
+        timeProvider.Now = RequestedAt + Duration + TimeSpan.FromSeconds(1);
+        throttle.Request(new ThrottleStreamCacheRequestedEvent
+        {
+            OrganizationId = _organizationId,
+            StreamId = Guid.NewGuid(),
+            RequestedAt = timeProvider.Now,
+        });
+
+        // assert
+        Assert.Equal(2, throttle.Count);
+        Assert.Equal(WriteDelay, throttle.GetWriteDelay(_organizationId, _streamId));
+    }
+
+    [Fact]
     public async Task Requester_UntilDisposed_PublishesRightAwayAndAtEveryInterval()
     {
         // arrange
@@ -186,6 +232,74 @@ public class StreamCacheThrottleTests
 
         // assert
         Assert.True(Volatile.Read(ref attempts) >= 2);
+    }
+
+    [Fact]
+    public async Task Requester_DisposedWhilePublishStalls_ReturnsAfterTheStopTimeout()
+    {
+        // arrange
+        var attempts = 0;
+        var stalledPublish = new TaskCompletionSource();
+        var systemEvents = new Mock<ISystemEvents>();
+        systemEvents
+            .Setup(x => x.PublishAsync(It.IsAny<ThrottleStreamCacheRequestedEvent>()))
+            .Returns(() =>
+            {
+                _ = Interlocked.Increment(ref attempts);
+                return stalledPublish.Task;
+            });
+        var requester = StreamCacheThrottleRequester.Start(
+            systemEvents.Object,
+            new SettableTimeProvider(RequestedAt),
+            NullLogger.Instance,
+            _organizationId,
+            _streamId,
+            TimeSpan.FromMilliseconds(20),
+            stopTimeout: TimeSpan.FromMilliseconds(200));
+        await WaitUntilAsync(() => Volatile.Read(ref attempts) == 1);
+
+        // act
+        var stopwatch = Stopwatch.StartNew();
+        await requester.DisposeAsync();
+        stopwatch.Stop();
+        stalledPublish.SetResult();
+        await Task.Delay(100);
+
+        // assert
+        Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(3), $"Disposing took {stopwatch.Elapsed}, so it waited for the stalled publish.");
+        Assert.Equal(1, Volatile.Read(ref attempts));
+    }
+
+    [Fact]
+    public async Task Requester_SlowPublish_NextRequestIsAnIntervalAfterThePreviousOneStarted()
+    {
+        // arrange
+        var interval = TimeSpan.FromMilliseconds(300);
+        var publishTime = TimeSpan.FromMilliseconds(250);
+        var startedAt = new ConcurrentQueue<long>();
+        var systemEvents = new Mock<ISystemEvents>();
+        systemEvents
+            .Setup(x => x.PublishAsync(It.IsAny<ThrottleStreamCacheRequestedEvent>()))
+            .Returns(() =>
+            {
+                startedAt.Enqueue(Stopwatch.GetTimestamp());
+                return Task.Delay(publishTime);
+            });
+
+        // act
+        var requester = StreamCacheThrottleRequester.Start(
+            systemEvents.Object, new SettableTimeProvider(RequestedAt), NullLogger.Instance, _organizationId, _streamId, interval);
+        await WaitUntilAsync(() => startedAt.Count >= 4);
+        await requester.DisposeAsync();
+
+        // assert
+        var starts = startedAt.ToArray();
+        for (var i = 1; i < 4; i++)
+        {
+            // An interval after the previous publish ended would be 550 ms apart.
+            var gap = Stopwatch.GetElapsedTime(starts[i - 1], starts[i]);
+            Assert.True(gap < interval + publishTime - TimeSpan.FromMilliseconds(100), $"Request {i} started {gap} after the previous one.");
+        }
     }
 
     [Fact]
