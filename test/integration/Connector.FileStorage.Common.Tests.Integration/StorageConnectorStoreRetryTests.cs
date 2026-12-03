@@ -28,10 +28,13 @@ namespace CluedIn.Connector.FileStorage.Common.Tests.Integration;
 public sealed class StorageConnectorStoreRetryTests
 {
 
-    [Fact]
-    public async Task StoreData_WhenTheSqlServerCannotBeReached_RetriesTheCountWithTheDelayAndThenReturnsReQueue()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task StoreData_WhenTheSqlServerCannotBeReached_RetriesTheCountWithTheDelayAndThenReturnsReQueue(bool batching)
     {
         await using var harness = CacheWriteHarness.Create(
+            batching,
             softDelete: true,
             connectionString: GetConnectionString($"127.0.0.1,{GetFreePort()}"),
             storeRetryCount: 2,
@@ -49,11 +52,14 @@ public sealed class StorageConnectorStoreRetryTests
         Assert.True(stopwatch.Elapsed >= TimeSpan.FromMilliseconds(380), $"The write took {stopwatch.Elapsed}, so the retries did not wait for the delay.");
     }
 
-    [Fact]
-    public async Task StoreData_WhenTheSqlServerCanBeReachedAtTheRetry_Succeeds()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task StoreData_WhenTheSqlServerCanBeReachedAtTheRetry_Succeeds(bool batching)
     {
         var proxyPort = GetFreePort();
         await using var harness = CacheWriteHarness.Create(
+            batching,
             softDelete: true,
             connectionString: GetConnectionString($"127.0.0.1,{proxyPort}"),
             storeRetryCount: 5,
@@ -76,8 +82,10 @@ public sealed class StorageConnectorStoreRetryTests
         Assert.True(CountRetries(harness) >= 1);
     }
 
-    [Fact]
-    public async Task StoreData_WhenTheDatabaseIsNotThere_DoesNotRetry()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task StoreData_WhenTheDatabaseIsNotThere_DoesNotRetry(bool batching)
     {
         var connectionString = new SqlConnectionStringBuilder(CacheWriteHarness.StreamCacheConnectionString)
         {
@@ -86,6 +94,7 @@ public sealed class StorageConnectorStoreRetryTests
             ConnectRetryCount = 0,
         }.ConnectionString;
         await using var harness = CacheWriteHarness.Create(
+            batching,
             softDelete: true,
             connectionString: connectionString,
             storeRetryCount: 5,
@@ -100,10 +109,13 @@ public sealed class StorageConnectorStoreRetryTests
         Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(20), $"The write took {stopwatch.Elapsed}, so it waited for a delay.");
     }
 
-    [Fact]
-    public async Task StoreData_WithoutRetries_ReturnsReQueueAtOnce()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task StoreData_WithoutRetries_ReturnsReQueueAtOnce(bool batching)
     {
         await using var harness = CacheWriteHarness.Create(
+            batching,
             softDelete: true,
             connectionString: GetConnectionString($"127.0.0.1,{GetFreePort()}"),
             storeRetryCount: 0,

@@ -34,6 +34,7 @@ namespace CluedIn.Connector.FileStorage.Common.Tests.Integration;
 /// </summary>
 /// <remarks>
 /// Needs INTEGRATIONTEST_STREAMCACHE, a base64 encoded connection string, like the other integration tests.
+/// Shared as source with the benchmark project.
 /// </remarks>
 internal sealed class CacheWriteHarness : IAsyncDisposable
 {
@@ -75,7 +76,16 @@ internal sealed class CacheWriteHarness : IAsyncDisposable
 
     public string TableName => CacheTableHelper.GetCacheTableName(StreamId);
 
-    public static CacheWriteHarness Create(bool softDelete, string connectionString = null, int storeRetryCount = 0, int storeRetryDelayMilliseconds = 0)
+    public static CacheWriteHarness Create(
+        bool batching,
+        bool softDelete,
+        int batchSize = 50,
+        int batchTimeoutMilliseconds = 0,
+        int outputThreads = 10,
+        bool collectBatchSizeStats = true,
+        string connectionString = null,
+        int storeRetryCount = 0,
+        int storeRetryDelayMilliseconds = 0)
     {
         var isConnectionStringOverridden = connectionString != null;
         connectionString ??= StreamCacheConnectionString
@@ -99,6 +109,14 @@ internal sealed class CacheWriteHarness : IAsyncDisposable
         constants.Setup(x => x.CacheBufferStrategyDefaultValue).Returns(nameof(BufferStrategy.Safe));
         constants.Setup(x => x.HealthCheckErrorLogIntervalKeyName).Returns("HealthCheckErrorLogInterval");
         constants.Setup(x => x.HealthCheckErrorLogIntervalDefaultValue).Returns(0);
+        constants.Setup(x => x.CacheBatchingEnabledKeyName).Returns("CacheBatchingEnabled");
+        constants.Setup(x => x.CacheBatchingEnabledDefaultValue).Returns(batching);
+        constants.Setup(x => x.CacheBatchSizeKeyName).Returns("CacheBatchSize");
+        constants.Setup(x => x.CacheBatchSizeDefaultValue).Returns(batchSize);
+        constants.Setup(x => x.CacheBatchTimeoutKeyName).Returns("CacheBatchTimeout");
+        constants.Setup(x => x.CacheBatchTimeoutDefaultValue).Returns(batchTimeoutMilliseconds);
+        constants.Setup(x => x.CacheBatchOutputThreadsKeyName).Returns("CacheBatchOutputThreads");
+        constants.Setup(x => x.CacheBatchOutputThreadsDefaultValue).Returns(outputThreads);
         constants.Setup(x => x.StoreRetryCountKeyName).Returns("StoreRetryCount");
         constants.Setup(x => x.StoreRetryCountDefaultValue).Returns(storeRetryCount);
         constants.Setup(x => x.StoreRetryDelayKeyName).Returns("StoreRetryDelay");
@@ -111,7 +129,7 @@ internal sealed class CacheWriteHarness : IAsyncDisposable
             .ReturnsAsync(configuration);
 
         var logger = new CapturingLogger();
-        var connector = new TestStorageConnector(logger, applicationContext, constants.Object, storageFactory.Object, timeProvider.Object);
+        var connector = new TestStorageConnector(logger, applicationContext, constants.Object, storageFactory.Object, timeProvider.Object, collectBatchSizeStats);
 
         var streamModel = new StreamModel
         {
@@ -129,6 +147,9 @@ internal sealed class CacheWriteHarness : IAsyncDisposable
     }
 
     public Task<SaveResult> StoreAsync(ConnectorEntityData entity) => _connector.StoreData(null, _streamModel, entity);
+
+    /// <summary>The batches processed so far: the number at index n - 1 is how many had n entities. Empty without batching.</summary>
+    public IReadOnlyList<int> GetBatchSizeHistogram() => _connector.BatchSizeHistogram();
 
     /// <summary>
     /// An entity with a column of each of the types the cache table has to cope with.
@@ -235,12 +256,18 @@ internal sealed class CacheWriteHarness : IAsyncDisposable
             ApplicationContext applicationContext,
             IStorageConfigurationConstants constants,
             IStorageFactory storageFactory,
-            ITimeProvider timeProvider)
+            ITimeProvider timeProvider,
+            bool collectBatchSizeStats)
             : base(logger, applicationContext, constants, storageFactory, timeProvider)
         {
+            CollectCacheBatchSizeMetrics = collectBatchSizeStats;
         }
 
         protected override Type ExportJobType => typeof(object);
+
+        protected override bool CollectCacheBatchSizeMetrics { get; }
+
+        public IReadOnlyList<int> BatchSizeHistogram() => GetCacheBatchSizeHistogram();
     }
 
     private sealed class TestStorageConfiguration : IStorageConfiguration
