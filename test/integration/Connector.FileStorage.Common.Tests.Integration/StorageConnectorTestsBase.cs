@@ -209,6 +209,10 @@ public abstract partial class StorageConnectorTestsBase<TConnector, TClientFacto
         constants.Setup(x => x.CacheBufferStrategyDefaultValue).Returns(nameof(BufferStrategy.Safe));
         constants.Setup(x => x.HealthCheckErrorLogIntervalKeyName).Returns("HealthCheckErrorLogInterval");
         constants.Setup(x => x.HealthCheckErrorLogIntervalDefaultValue).Returns(0);
+        constants.Setup(x => x.StoreRetryCountKeyName).Returns("StoreRetryCount");
+        constants.Setup(x => x.StoreRetryDelayKeyName).Returns("StoreRetryDelay");
+        constants.Setup(x => x.ExportCommandTimeoutKeyName).Returns("ExportCommandTimeout");
+        constants.Setup(x => x.ExportCommandTimeoutDefaultValue).Returns(600);
         constants.Setup(x => x.ProviderId).Returns(StorageProviderId);
         return constants;
     }
@@ -862,11 +866,11 @@ public abstract partial class StorageConnectorTestsBase<TConnector, TClientFacto
 
     private protected async Task<ExportedFilePath> DefaultExecuteExport(ExecuteExportArg executeExportArg)
     {
-        executeExportArg.ExportJob.Run(new Core.Jobs.JobArgs
+        await executeExportArg.ExportJob.DoRunAsync(executeExportArg.ExecutionContext, new StorageJobArgs
         {
-            OrganizationId = executeExportArg.Organization.Id.ToString(),
             Schedule = "* * * * *",
             Message = executeExportArg.StreamId.ToString(),
+            IsTriggeredFromJobServer = true,
         });
 
         var path = await WaitForFileToBeCreated(executeExportArg.SetupContainerResult);
@@ -967,7 +971,6 @@ public abstract partial class StorageConnectorTestsBase<TConnector, TClientFacto
                     });
                 var jobArgs = new StorageJobArgs
                 {
-                    OrganizationId = executeExportArg.Organization.Id.ToString(),
                     Schedule = "0 0/1 * * *",
                     Message = executeExportArg.StreamId.ToString(),
                     IsTriggeredFromJobServer = false,
@@ -1091,7 +1094,6 @@ public abstract partial class StorageConnectorTestsBase<TConnector, TClientFacto
                     });
                 var jobArgs = new StorageJobArgs
                 {
-                    OrganizationId = executeExportArg.Organization.Id.ToString(),
                     Schedule = "0 0/1 * * *",
                     Message = executeExportArg.StreamId.ToString(),
                     IsTriggeredFromJobServer = false,
@@ -1116,7 +1118,6 @@ public abstract partial class StorageConnectorTestsBase<TConnector, TClientFacto
             {
                 var jobArgs = new StorageJobArgs
                 {
-                    OrganizationId = executeExportArg.Organization.Id.ToString(),
                     Schedule = "0 0/1 * * *",
                     Message = executeExportArg.StreamId.ToString(),
                     IsTriggeredFromJobServer = false,
@@ -1142,7 +1143,6 @@ public abstract partial class StorageConnectorTestsBase<TConnector, TClientFacto
             {
                 var jobArgs = new StorageJobArgs
                 {
-                    OrganizationId = executeExportArg.Organization.Id.ToString(),
                     Schedule = "0 0/1 * * *",
                     Message = executeExportArg.StreamId.ToString(),
                     IsTriggeredFromJobServer = false,
