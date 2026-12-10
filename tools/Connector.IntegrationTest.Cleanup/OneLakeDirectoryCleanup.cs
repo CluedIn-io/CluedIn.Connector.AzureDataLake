@@ -11,8 +11,9 @@ namespace CluedIn.Connector.IntegrationTest.Cleanup;
 
 /// <summary>
 /// Deletes everything directly under a directory of a OneLake item, like Tables or Files of the lakehouse of the OneLake
-/// integration tests, or Tables of the mirrored database of the Open Mirroring integration tests. All of it is deleted, not only
-/// what the tests named xunit: the items belong to the integration tests.
+/// integration tests, or the landing zone of the mirrored database of the Open Mirroring integration tests. All of it is deleted,
+/// not only what the tests named xunit: the items belong to the integration tests. A shortcut is deleted as a shortcut, and what
+/// it points to is not deleted, as only the paths directly under the directory are deleted and never one inside them.
 /// </summary>
 internal sealed class OneLakeDirectoryCleanup
 {
@@ -26,8 +27,9 @@ internal sealed class OneLakeDirectoryCleanup
     }
 
     /// <param name="directory">The directory in the workspace, like MyLakehouse.Lakehouse/Tables. It is not deleted itself.</param>
+    /// <param name="directoriesOnly">Only deletes the directories under it, and keeps the files.</param>
     /// <returns>How many items could not be deleted.</returns>
-    public async Task<int> RunAsync(string directory, bool dryRun, CancellationToken cancellationToken = default)
+    public async Task<int> RunAsync(string directory, bool dryRun, bool directoriesOnly = false, CancellationToken cancellationToken = default)
     {
         var children = new List<OneLakePath>();
         await foreach (var child in _store.GetChildPathsAsync(directory, cancellationToken))
@@ -36,6 +38,12 @@ internal sealed class OneLakeDirectoryCleanup
             if (!child.Path.StartsWith($"{directory}/", StringComparison.Ordinal) || child.Path.Length == directory.Length + 1)
             {
                 throw new InvalidOperationException($"Refusing to delete '{child.Path}', it is not under '{directory}'.");
+            }
+
+            if (directoriesOnly && !child.IsDirectory)
+            {
+                _output.WriteLine($"  keeping the file {child.Path}");
+                continue;
             }
 
             children.Add(child);

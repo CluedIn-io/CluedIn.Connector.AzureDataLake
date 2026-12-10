@@ -2,7 +2,7 @@
 # build/cleanup.md). azure-pipelines.yml includes it for its nightly schedule that is named cleanupScheduleName.
 #
 # - The containers (xunit-fs-*) of the storage account of the integration tests.
-# - The tables and the files of the OneLake lakehouse, and the files under Tables of the Open Mirroring mirrored database.
+# - The tables and the files of the OneLake lakehouse, and the tables of the Open Mirroring mirrored database (its landing zone).
 # - The pipes and tables the Snowflake integration tests leave in their schema, named XUNIT_...
 #
 # The variables are those of the integration tests, so the client secrets of OneLake and Open Mirroring are base64 encoded. The

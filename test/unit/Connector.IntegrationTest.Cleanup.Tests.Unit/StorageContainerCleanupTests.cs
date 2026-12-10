@@ -23,7 +23,7 @@ public class StorageContainerCleanupTests
 
         Assert.Equal(0, failures);
         Assert.Equal("xunit-fs-", store.ListedPrefix);
-        Assert.Equal(new[] { "xunit-fs-1", "xunit-fs-2" }, store.Deleted.Order());
+        Assert.Equal(new[] { "xunit-fs-1", "xunit-fs-2" }, store.Deleted.OrderBy(name => name, StringComparer.Ordinal));
     }
 
     [Fact]
@@ -49,7 +49,7 @@ public class StorageContainerCleanupTests
         var failures = await new StorageContainerCleanup(store, output).RunAsync(dryRun: false);
 
         Assert.Equal(1, failures);
-        Assert.Equal(new[] { "xunit-fs-1", "xunit-fs-3" }, store.Deleted.Order());
+        Assert.Equal(new[] { "xunit-fs-1", "xunit-fs-3" }, store.Deleted.OrderBy(name => name, StringComparer.Ordinal));
         Assert.Contains("unable to delete xunit-fs-locked: lease", output.ToString());
         Assert.Contains("Deleted 2 container(s).", output.ToString());
     }
