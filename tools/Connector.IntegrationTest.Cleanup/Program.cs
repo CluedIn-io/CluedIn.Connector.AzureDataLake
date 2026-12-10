@@ -19,8 +19,8 @@ namespace CluedIn.Connector.IntegrationTest.Cleanup;
 /// <item>storage: the xunit-fs- containers of the storage account ADL2_ACCOUNTNAME (ADL2_ACCOUNTKEY).</item>
 /// <item>lakehouse-tables and lakehouse-files: everything under Tables and under Files of the lakehouse ONELAKE_ITEMNAME of the
 /// workspace ONELAKE_WORKSPACENAME (ONELAKE_TENANTID, ONELAKE_CLIENTID, ONELAKE_CLIENTSECRET).</item>
-/// <item>mirrored-database-tables: the tables of the mirrored database FABRICOPENMIRRORING_MIRROREDDATABASENAME, by deleting the folders
-/// of its landing zone (Files/LandingZone), of the
+/// <item>mirrored-database-tables: the tables of the mirrored database FABRICOPENMIRRORING_MIRROREDDATABASENAME, by deleting everything
+/// in its landing zone (Files/LandingZone), of the
 /// workspace FABRICOPENMIRRORING_WORKSPACENAME, or ONELAKE_WORKSPACENAME when it is not set (FABRICOPENMIRRORING_TENANTID,
 /// FABRICOPENMIRRORING_CLIENTID, FABRICOPENMIRRORING_CLIENTSECRET).</item>
 /// <item>snowflake: the XUNIT_ pipes and tables of the Snowflake schema (SNOWFLAKE_...).</item>
@@ -129,8 +129,9 @@ internal static class Program
         var store = CreateOneLakeStore(variables, workspace, "FABRICOPENMIRRORING_TENANTID", "FABRICOPENMIRRORING_CLIENTID", "FABRICOPENMIRRORING_CLIENTSECRET");
 
         // Fabric owns Tables, and refuses a delete there. A table is dropped by deleting its folder in the landing zone, which is where
-        // the connector writes it. The files at the root of the landing zone (_partnerEvents.json) belong to the database.
-        return new OneLakeDirectoryCleanup(store, output).RunAsync($"{item}.MountedRelationalDatabase/Files/LandingZone", dryRun, directoriesOnly: true);
+        // the connector writes it. _partnerEvents.json at the root of the landing zone goes too: the connector writes it again with
+        // its next export.
+        return new OneLakeDirectoryCleanup(store, output).RunAsync($"{item}.MountedRelationalDatabase/Files/LandingZone", dryRun);
     }
 
     private static DataLakeDirectoryStore CreateOneLakeStore(

@@ -29,20 +29,6 @@ public class OneLakeDirectoryCleanupTests
     }
 
     [Fact]
-    public async Task RunAsync_WithDirectoriesOnly_KeepsTheFiles()
-    {
-        var table = new OneLakePath("Db.MountedRelationalDatabase/Files/LandingZone/xunit_table", true);
-        var store = new FakeDirectoryStore(table, new OneLakePath("Db.MountedRelationalDatabase/Files/LandingZone/_partnerEvents.json", false));
-        var output = new StringWriter();
-
-        var failures = await new OneLakeDirectoryCleanup(store, output).RunAsync("Db.MountedRelationalDatabase/Files/LandingZone", dryRun: false, directoriesOnly: true);
-
-        Assert.Equal(0, failures);
-        Assert.Equal(new[] { table }, store.Deleted);
-        Assert.Contains("keeping the file Db.MountedRelationalDatabase/Files/LandingZone/_partnerEvents.json", output.ToString());
-    }
-
-    [Fact]
     public async Task RunAsync_WithADryRun_DeletesNothing()
     {
         var store = new FakeDirectoryStore(new OneLakePath($"{Directory}/xunit_table", true));

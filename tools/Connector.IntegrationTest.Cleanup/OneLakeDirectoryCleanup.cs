@@ -27,9 +27,8 @@ internal sealed class OneLakeDirectoryCleanup
     }
 
     /// <param name="directory">The directory in the workspace, like MyLakehouse.Lakehouse/Tables. It is not deleted itself.</param>
-    /// <param name="directoriesOnly">Only deletes the directories under it, and keeps the files.</param>
     /// <returns>How many items could not be deleted.</returns>
-    public async Task<int> RunAsync(string directory, bool dryRun, bool directoriesOnly = false, CancellationToken cancellationToken = default)
+    public async Task<int> RunAsync(string directory, bool dryRun, CancellationToken cancellationToken = default)
     {
         var children = new List<OneLakePath>();
         await foreach (var child in _store.GetChildPathsAsync(directory, cancellationToken))
@@ -38,12 +37,6 @@ internal sealed class OneLakeDirectoryCleanup
             if (!child.Path.StartsWith($"{directory}/", StringComparison.Ordinal) || child.Path.Length == directory.Length + 1)
             {
                 throw new InvalidOperationException($"Refusing to delete '{child.Path}', it is not under '{directory}'.");
-            }
-
-            if (directoriesOnly && !child.IsDirectory)
-            {
-                _output.WriteLine($"  keeping the file {child.Path}");
-                continue;
             }
 
             children.Add(child);
