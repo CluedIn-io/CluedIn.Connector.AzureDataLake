@@ -1,0 +1,70 @@
+# Jobs template that cleans up what the integration tests leave behind, with tools/Connector.IntegrationTest.Cleanup (see
+# build/cleanup.md). azure-pipelines.yml includes it for its nightly schedule that is named cleanupScheduleName.
+#
+# - The containers (xunit-fs-*) of the storage account of the integration tests.
+# - The tables and the files of the OneLake lakehouse, and the tables of the Open Mirroring mirrored database (its landing zone).
+# - The pipes and tables the Snowflake integration tests leave in their schema, named XUNIT_...
+#
+# The variables are those of the integration tests, so the client secrets of OneLake and Open Mirroring are base64 encoded. The
+# secrets (the keys and the client secrets) have to be mapped into the step explicitly. Every target is cleaned, whether or not an
+# earlier one failed, and the step fails if one did.
+
+parameters:
+  - name: cleanupScheduleName
+    type: string
+  # Only lists what would be deleted
+  - name: dryRun
+    type: boolean
+    default: false
+
+jobs:
+  - job: Cleanup
+    displayName: Clean up the resources of the integration tests
+    # The run of the cleanup schedule cleans up, and so does a run that is not scheduled and asked for it (the template is only
+    # included for those). The run of another schedule does not.
+    condition: or(eq(variables['Build.CronSchedule.DisplayName'], '${{ parameters.cleanupScheduleName }}'), ne(variables['Build.Reason'], 'Schedule'))
+    timeoutInMinutes: 60
+    pool:
+      vmImage: 'ubuntu-22.04'
+    variables:
+      # True or False. A variable is an environment variable of every step: the tool only lists what it would delete when it is
+      # True.
+      - name: CLEANUP_DRY_RUN
+        value: ${{ parameters.dryRun }}
+    steps:
+      - checkout: self
+
+      - task: UseDotNet@2
+        displayName: Use the .NET SDK of global.json
+        inputs:
+          packageType: sdk
+          useGlobalJson: true
+
+      - task: NuGetAuthenticate@1
+        displayName: Authenticate the package feeds
+
+      # The optional variables (the Snowflake role and passphrase, the workspace of the mirrored database) are taken as not set
+      # when they are not defined, as the tool is given $(NAME) then.
+      - script: dotnet run --project tools/Connector.IntegrationTest.Cleanup/Connector.IntegrationTest.Cleanup.csproj --configuration Release
+        displayName: Clean up the storage account, the OneLake items and the Snowflake schema
+        env:
+          ADL2_ACCOUNTNAME: $(ADL2_ACCOUNTNAME)
+          ADL2_ACCOUNTKEY: $(ADL2_ACCOUNTKEY)
+          ONELAKE_WORKSPACENAME: $(ONELAKE_WORKSPACENAME)
+          ONELAKE_ITEMNAME: $(ONELAKE_ITEMNAME)
+          ONELAKE_TENANTID: $(ONELAKE_TENANTID)
+          ONELAKE_CLIENTID: $(ONELAKE_CLIENTID)
+          ONELAKE_CLIENTSECRET: $(ONELAKE_CLIENTSECRET)
+          FABRICOPENMIRRORING_WORKSPACENAME: $(FABRICOPENMIRRORING_WORKSPACENAME)
+          FABRICOPENMIRRORING_MIRROREDDATABASENAME: $(FABRICOPENMIRRORING_MIRROREDDATABASENAME)
+          FABRICOPENMIRRORING_TENANTID: $(FABRICOPENMIRRORING_TENANTID)
+          FABRICOPENMIRRORING_CLIENTID: $(FABRICOPENMIRRORING_CLIENTID)
+          FABRICOPENMIRRORING_CLIENTSECRET: $(FABRICOPENMIRRORING_CLIENTSECRET)
+          SNOWFLAKE_ACCOUNT: $(SNOWFLAKE_ACCOUNT)
+          SNOWFLAKE_USER: $(SNOWFLAKE_USER)
+          SNOWFLAKE_PRIVATE_KEY: $(SNOWFLAKE_PRIVATE_KEY)
+          SNOWFLAKE_PRIVATE_KEY_PASSPHRASE: $(SNOWFLAKE_PRIVATE_KEY_PASSPHRASE)
+          SNOWFLAKE_DATABASE: $(SNOWFLAKE_DATABASE)
+          SNOWFLAKE_SCHEMA: $(SNOWFLAKE_SCHEMA)
+          SNOWFLAKE_WAREHOUSE: $(SNOWFLAKE_WAREHOUSE)
+          SNOWFLAKE_ROLE: $(SNOWFLAKE_ROLE)
