@@ -7,13 +7,13 @@ using System.Threading.Tasks;
 using CluedIn.Connector.Snowflake.Connector;
 using CluedIn.Connector.Snowflake.Connector.Snowpipe;
 
-namespace CluedIn.Connector.Snowflake.Cleanup;
+namespace CluedIn.Connector.IntegrationTest.Cleanup;
 
 /// <summary>
 /// Deletes the pipes and tables that the Snowflake integration tests leave in their schema. The tests name everything they create
 /// XUNIT_ (see SnowflakeTestCredentials.TargetTable and the tables and pipes derived from it), and only that is deleted.
 /// </summary>
-internal sealed class SnowflakeTestObjectsCleanup
+internal sealed class SnowflakeCleanup
 {
     internal const string TestObjectPrefix = "XUNIT_";
 
@@ -23,7 +23,7 @@ internal sealed class SnowflakeTestObjectsCleanup
     private readonly ISnowflakeApiClient _client;
     private readonly TextWriter _output;
 
-    public SnowflakeTestObjectsCleanup(ISnowflakeApiClient client, TextWriter output)
+    public SnowflakeCleanup(ISnowflakeApiClient client, TextWriter output)
     {
         _client = client;
         _output = output;

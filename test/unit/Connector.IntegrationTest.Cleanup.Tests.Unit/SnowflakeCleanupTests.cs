@@ -5,21 +5,20 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 
-using CluedIn.Connector.Snowflake.Cleanup;
 using CluedIn.Connector.Snowflake.Connector.Snowpipe;
 
 using Xunit;
 
-namespace CluedIn.Connector.Snowflake.Tests.Unit;
+namespace CluedIn.Connector.IntegrationTest.Cleanup.Tests.Unit;
 
-public class SnowflakeTestObjectsCleanupTests
+public class SnowflakeCleanupTests
 {
     [Fact]
     public void GetTestObjectNames_ReturnsOnlyTheNamesThatStartWithTheTestPrefix()
     {
         var result = CreateShowResult("XUNIT_1", "XUNIT_PATTERN_B_2", "XUNITX", "XUNIT", "xunit_lower", "OTHER_XUNIT_3", "PRODUCTION_TABLE");
 
-        var names = SnowflakeTestObjectsCleanup.GetTestObjectNames(result);
+        var names = SnowflakeCleanup.GetTestObjectNames(result);
 
         Assert.Equal(new[] { "XUNIT_1", "XUNIT_PATTERN_B_2" }, names);
     }
@@ -32,7 +31,7 @@ public class SnowflakeTestObjectsCleanupTests
             ["created_on", "name", "comment"],
             [["XUNIT_NOT_THE_NAME", "PRODUCTION_TABLE", "XUNIT_NOT_THE_NAME"], ["x", "XUNIT_REAL", "y"]]);
 
-        Assert.Equal(new[] { "XUNIT_REAL" }, SnowflakeTestObjectsCleanup.GetTestObjectNames(result));
+        Assert.Equal(new[] { "XUNIT_REAL" }, SnowflakeCleanup.GetTestObjectNames(result));
     }
 
     [Fact]
@@ -40,7 +39,7 @@ public class SnowflakeTestObjectsCleanupTests
     {
         var result = new SnowflakeStatementResult(true, ["created_on"], [["XUNIT_1"]]);
 
-        Assert.Throws<InvalidOperationException>(() => SnowflakeTestObjectsCleanup.GetTestObjectNames(result));
+        Assert.Throws<InvalidOperationException>(() => SnowflakeCleanup.GetTestObjectNames(result));
     }
 
     [Fact]
@@ -50,7 +49,7 @@ public class SnowflakeTestObjectsCleanupTests
         client.Pipes.AddRange(["XUNIT_1_PIPE", "KEEP_PIPE"]);
         client.Tables.AddRange(["XUNIT_1", "XUNIT_1_TRANSIENT", "KEEP_TABLE"]);
 
-        var failures = await new SnowflakeTestObjectsCleanup(client, new StringWriter()).RunAsync("DB", "SCH", dryRun: false);
+        var failures = await new SnowflakeCleanup(client, new StringWriter()).RunAsync("DB", "SCH", dryRun: false);
 
         Assert.Equal(0, failures);
         Assert.Equal(
@@ -70,7 +69,7 @@ public class SnowflakeTestObjectsCleanupTests
     {
         var client = new FakeClient();
 
-        await new SnowflakeTestObjectsCleanup(client, new StringWriter()).RunAsync("DB", "SCH", dryRun: false);
+        await new SnowflakeCleanup(client, new StringWriter()).RunAsync("DB", "SCH", dryRun: false);
 
         Assert.Contains("SHOW pipes LIKE 'XUNIT%' IN SCHEMA \"DB\".\"SCH\"", client.Statements);
         Assert.Contains("SHOW tables LIKE 'XUNIT%' IN SCHEMA \"DB\".\"SCH\"", client.Statements);
@@ -85,7 +84,7 @@ public class SnowflakeTestObjectsCleanupTests
         client.Tables.Add("XUNIT_1");
         var output = new StringWriter();
 
-        var failures = await new SnowflakeTestObjectsCleanup(client, output).RunAsync("DB", "SCH", dryRun: true);
+        var failures = await new SnowflakeCleanup(client, output).RunAsync("DB", "SCH", dryRun: true);
 
         Assert.Equal(0, failures);
         Assert.Empty(client.Drops);
@@ -100,7 +99,7 @@ public class SnowflakeTestObjectsCleanupTests
         var client = new FakeClient { PageSize = 2 };
         client.Tables.AddRange(["XUNIT_1", "XUNIT_2", "XUNIT_3", "XUNIT_4", "XUNIT_5"]);
 
-        var failures = await new SnowflakeTestObjectsCleanup(client, new StringWriter()).RunAsync("DB", "SCH", dryRun: false);
+        var failures = await new SnowflakeCleanup(client, new StringWriter()).RunAsync("DB", "SCH", dryRun: false);
 
         Assert.Equal(0, failures);
         Assert.Empty(client.Tables);
@@ -114,7 +113,7 @@ public class SnowflakeTestObjectsCleanupTests
         client.Tables.AddRange(["XUNIT_1", "XUNIT_LOCKED", "XUNIT_3"]);
         client.FailOn = "XUNIT_LOCKED";
 
-        var failures = await new SnowflakeTestObjectsCleanup(client, new StringWriter()).RunAsync("DB", "SCH", dryRun: false);
+        var failures = await new SnowflakeCleanup(client, new StringWriter()).RunAsync("DB", "SCH", dryRun: false);
 
         Assert.Equal(1, failures);
         Assert.Equal(new[] { "XUNIT_LOCKED" }, client.Tables);

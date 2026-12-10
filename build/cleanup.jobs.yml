@@ -1,14 +1,13 @@
-# Jobs template that cleans up what the integration tests leave behind. azure-pipelines.yml includes it for its nightly schedule
-# that is named cleanupScheduleName.
+# Jobs template that cleans up what the integration tests leave behind, with tools/Connector.IntegrationTest.Cleanup (see
+# build/cleanup.md). azure-pipelines.yml includes it for its nightly schedule that is named cleanupScheduleName.
 #
-# - The containers (xunit-fs-*) of the storage account of the integration tests (build/cleanup-storage.ps1).
-# - The tables and the files of the OneLake lakehouse, and the files under Tables of the Open Mirroring mirrored database
-#   (build/cleanup-onelake.ps1).
+# - The containers (xunit-fs-*) of the storage account of the integration tests.
+# - The tables and the files of the OneLake lakehouse, and the files under Tables of the Open Mirroring mirrored database.
 # - The pipes and tables the Snowflake integration tests leave in their schema, named XUNIT_...
-#   (tools/Connector.Snowflake.Cleanup).
 #
 # The variables are those of the integration tests, so the client secrets of OneLake and Open Mirroring are base64 encoded. The
-# secrets (the keys and the client secrets) have to be mapped into the steps explicitly. Every step runs, whether or not an earlier one failed, and the job fails if one did.
+# secrets (the keys and the client secrets) have to be mapped into the step explicitly. Every target is cleaned, whether or not an
+# earlier one failed, and the step fails if one did.
 
 parameters:
   - name: cleanupScheduleName
@@ -28,85 +27,39 @@ jobs:
     pool:
       vmImage: 'ubuntu-22.04'
     variables:
-      # True or False. A variable is an environment variable of every step: the scripts and the tool only list what they would
-      # delete when it is True.
+      # True or False. A variable is an environment variable of every step: the tool only lists what it would delete when it is
+      # True.
       - name: CLEANUP_DRY_RUN
         value: ${{ parameters.dryRun }}
     steps:
       - checkout: self
 
-      - task: PowerShell@2
-        displayName: Delete the xunit-fs- containers of the storage account
-        env:
-          ADL2_ACCOUNTNAME: $(ADL2_ACCOUNTNAME)
-          ADL2_ACCOUNTKEY: $(ADL2_ACCOUNTKEY)
-        inputs:
-          targetType: filePath
-          filePath: ./build/cleanup-storage.ps1
-          arguments: -ContainerPrefix xunit-fs-
-          pwsh: true
-
-      - task: PowerShell@2
-        displayName: Delete the tables of the OneLake lakehouse
-        condition: succeededOrFailed()
-        env:
-          ONELAKE_WORKSPACENAME: $(ONELAKE_WORKSPACENAME)
-          ONELAKE_ITEMNAME: $(ONELAKE_ITEMNAME)
-          ONELAKE_TENANTID: $(ONELAKE_TENANTID)
-          ONELAKE_CLIENTID: $(ONELAKE_CLIENTID)
-          ONELAKE_CLIENTSECRET: $(ONELAKE_CLIENTSECRET)
-        inputs:
-          targetType: filePath
-          filePath: ./build/cleanup-onelake.ps1
-          arguments: -Target LakehouseTables
-          pwsh: true
-
-      - task: PowerShell@2
-        displayName: Delete the files of the OneLake lakehouse
-        condition: succeededOrFailed()
-        env:
-          ONELAKE_WORKSPACENAME: $(ONELAKE_WORKSPACENAME)
-          ONELAKE_ITEMNAME: $(ONELAKE_ITEMNAME)
-          ONELAKE_TENANTID: $(ONELAKE_TENANTID)
-          ONELAKE_CLIENTID: $(ONELAKE_CLIENTID)
-          ONELAKE_CLIENTSECRET: $(ONELAKE_CLIENTSECRET)
-        inputs:
-          targetType: filePath
-          filePath: ./build/cleanup-onelake.ps1
-          arguments: -Target LakehouseFiles
-          pwsh: true
-
-      - task: PowerShell@2
-        displayName: Delete the files under Tables of the Open Mirroring mirrored database
-        condition: succeededOrFailed()
-        env:
-          ONELAKE_WORKSPACENAME: $(ONELAKE_WORKSPACENAME)
-          FABRICOPENMIRRORING_MIRROREDDATABASENAME: $(FABRICOPENMIRRORING_MIRROREDDATABASENAME)
-          FABRICOPENMIRRORING_TENANTID: $(FABRICOPENMIRRORING_TENANTID)
-          FABRICOPENMIRRORING_CLIENTID: $(FABRICOPENMIRRORING_CLIENTID)
-          FABRICOPENMIRRORING_CLIENTSECRET: $(FABRICOPENMIRRORING_CLIENTSECRET)
-        inputs:
-          targetType: filePath
-          filePath: ./build/cleanup-onelake.ps1
-          arguments: -Target MirroredDatabaseTables
-          pwsh: true
-
       - task: UseDotNet@2
         displayName: Use the .NET SDK of global.json
-        condition: succeededOrFailed()
         inputs:
           packageType: sdk
           useGlobalJson: true
 
       - task: NuGetAuthenticate@1
         displayName: Authenticate the package feeds
-        condition: succeededOrFailed()
 
-      # The role and the passphrase are optional: when they are not defined, the tool takes the $(NAME) it is given as not set.
-      - script: dotnet run --project tools/Connector.Snowflake.Cleanup/Connector.Snowflake.Cleanup.csproj --configuration Release
-        displayName: Drop the XUNIT_ pipes and tables of the Snowflake schema
-        condition: succeededOrFailed()
+      # The optional variables (the Snowflake role and passphrase, the workspace of the mirrored database) are taken as not set
+      # when they are not defined, as the tool is given $(NAME) then.
+      - script: dotnet run --project tools/Connector.IntegrationTest.Cleanup/Connector.IntegrationTest.Cleanup.csproj --configuration Release
+        displayName: Clean up the storage account, the OneLake items and the Snowflake schema
         env:
+          ADL2_ACCOUNTNAME: $(ADL2_ACCOUNTNAME)
+          ADL2_ACCOUNTKEY: $(ADL2_ACCOUNTKEY)
+          ONELAKE_WORKSPACENAME: $(ONELAKE_WORKSPACENAME)
+          ONELAKE_ITEMNAME: $(ONELAKE_ITEMNAME)
+          ONELAKE_TENANTID: $(ONELAKE_TENANTID)
+          ONELAKE_CLIENTID: $(ONELAKE_CLIENTID)
+          ONELAKE_CLIENTSECRET: $(ONELAKE_CLIENTSECRET)
+          FABRICOPENMIRRORING_WORKSPACENAME: $(FABRICOPENMIRRORING_WORKSPACENAME)
+          FABRICOPENMIRRORING_MIRROREDDATABASENAME: $(FABRICOPENMIRRORING_MIRROREDDATABASENAME)
+          FABRICOPENMIRRORING_TENANTID: $(FABRICOPENMIRRORING_TENANTID)
+          FABRICOPENMIRRORING_CLIENTID: $(FABRICOPENMIRRORING_CLIENTID)
+          FABRICOPENMIRRORING_CLIENTSECRET: $(FABRICOPENMIRRORING_CLIENTSECRET)
           SNOWFLAKE_ACCOUNT: $(SNOWFLAKE_ACCOUNT)
           SNOWFLAKE_USER: $(SNOWFLAKE_USER)
           SNOWFLAKE_PRIVATE_KEY: $(SNOWFLAKE_PRIVATE_KEY)

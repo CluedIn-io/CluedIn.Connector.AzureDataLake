@@ -103,7 +103,9 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Connector.Snowflake.Tests.U
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Connector.Snowflake.Tests.Integration", "test\integration\Connector.Snowflake.Tests.Integration\Connector.Snowflake.Tests.Integration.csproj", "{8A897721-2C09-442F-8D1B-F88DCA76E0C7}"
 EndProject
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Connector.Snowflake.Cleanup", "tools\Connector.Snowflake.Cleanup\Connector.Snowflake.Cleanup.csproj", "{FAB20C3C-16C0-49B1-A70A-755007FD739E}"
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Connector.IntegrationTest.Cleanup", "tools\Connector.IntegrationTest.Cleanup\Connector.IntegrationTest.Cleanup.csproj", "{FAB20C3C-16C0-49B1-A70A-755007FD739E}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Connector.IntegrationTest.Cleanup.Tests.Unit", "test\unit\Connector.IntegrationTest.Cleanup.Tests.Unit\Connector.IntegrationTest.Cleanup.Tests.Unit.csproj", "{AFAD9ACF-FB5C-498C-B39B-A36C729E1EC0}"
 EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
@@ -427,6 +429,18 @@ Global
 		{FAB20C3C-16C0-49B1-A70A-755007FD739E}.Release|x64.Build.0 = Release|Any CPU
 		{FAB20C3C-16C0-49B1-A70A-755007FD739E}.Release|x86.ActiveCfg = Release|Any CPU
 		{FAB20C3C-16C0-49B1-A70A-755007FD739E}.Release|x86.Build.0 = Release|Any CPU
+		{AFAD9ACF-FB5C-498C-B39B-A36C729E1EC0}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{AFAD9ACF-FB5C-498C-B39B-A36C729E1EC0}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{AFAD9ACF-FB5C-498C-B39B-A36C729E1EC0}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{AFAD9ACF-FB5C-498C-B39B-A36C729E1EC0}.Debug|x64.Build.0 = Debug|Any CPU
+		{AFAD9ACF-FB5C-498C-B39B-A36C729E1EC0}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{AFAD9ACF-FB5C-498C-B39B-A36C729E1EC0}.Debug|x86.Build.0 = Debug|Any CPU
+		{AFAD9ACF-FB5C-498C-B39B-A36C729E1EC0}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{AFAD9ACF-FB5C-498C-B39B-A36C729E1EC0}.Release|Any CPU.Build.0 = Release|Any CPU
+		{AFAD9ACF-FB5C-498C-B39B-A36C729E1EC0}.Release|x64.ActiveCfg = Release|Any CPU
+		{AFAD9ACF-FB5C-498C-B39B-A36C729E1EC0}.Release|x64.Build.0 = Release|Any CPU
+		{AFAD9ACF-FB5C-498C-B39B-A36C729E1EC0}.Release|x86.ActiveCfg = Release|Any CPU
+		{AFAD9ACF-FB5C-498C-B39B-A36C729E1EC0}.Release|x86.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
@@ -465,6 +479,7 @@ Global
 		{1527201C-039A-47A6-9267-2ED6F0288D5B} = {F5373611-431E-459B-B775-5A31DDEC5B21}
 		{8A897721-2C09-442F-8D1B-F88DCA76E0C7} = {9A48CD57-CDE1-454C-AE55-8ABD15908E81}
 		{FAB20C3C-16C0-49B1-A70A-755007FD739E} = {02EA681E-C7D8-13C7-8484-4AC65E1B71E8}
+		{AFAD9ACF-FB5C-498C-B39B-A36C729E1EC0} = {F5373611-431E-459B-B775-5A31DDEC5B21}
 	EndGlobalSection
 	GlobalSection(ExtensibilityGlobals) = postSolution
 		SolutionGuid = {E6A866CB-824C-4271-8EA6-053B7FC4B134}

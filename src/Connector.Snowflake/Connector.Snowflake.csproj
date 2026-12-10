@@ -8,7 +8,8 @@
   <ItemGroup>
     <InternalsVisibleTo Include="CluedIn.Connector.Snowflake.Tests.Unit" />
     <InternalsVisibleTo Include="CluedIn.Connector.Snowflake.Tests.Integration" />
-    <InternalsVisibleTo Include="CluedIn.Connector.Snowflake.Cleanup" />
+    <InternalsVisibleTo Include="CluedIn.Connector.IntegrationTest.Cleanup" />
+    <InternalsVisibleTo Include="CluedIn.Connector.IntegrationTest.Cleanup.Tests.Unit" />
   </ItemGroup>
   <ItemGroup>
     <None Remove="Resources\snowflake.svg" />
