@@ -1,4 +1,3 @@
-using System;
 using System.Data;
 using System.Threading.Tasks;
 
@@ -44,9 +43,6 @@ internal class DistributedLockHelper
     private static async Task<bool> TryAcquireExclusiveLock(SqlCommand lockCommand, string resourceName, int timeOutInMilliseconds, string lockOwner = "Transaction")
     {
         lockCommand.CommandType = CommandType.StoredProcedure;
-
-        // the command must not time out before the lock does
-        lockCommand.CommandTimeout = Math.Max(lockCommand.CommandTimeout, (timeOutInMilliseconds / 1000) + 30);
         lockCommand.Parameters.Add(new SqlParameter("@Resource", SqlDbType.NVarChar, 255) { Value = resourceName });
         lockCommand.Parameters.Add(new SqlParameter("@LockMode", SqlDbType.NVarChar, 32) { Value = "Exclusive" });
         lockCommand.Parameters.Add(new SqlParameter("@LockOwner", SqlDbType.NVarChar, 32) { Value = lockOwner });

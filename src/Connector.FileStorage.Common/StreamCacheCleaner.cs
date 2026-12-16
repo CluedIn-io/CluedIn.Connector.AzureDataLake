@@ -15,7 +15,8 @@ using Microsoft.Extensions.Logging;
 namespace CluedIn.Connector.FileStorage.Common;
 
 /// <summary>
-/// Periodically removes the archived tables of streams from the stream cache database, except for the most recent one of each stream.
+/// Periodically removes the archived tables of streams from the stream cache database, except for the most recent one of each stream,
+/// and all the tables of streams that no longer exist.
 /// </summary>
 internal class StreamCacheCleaner
 {
@@ -97,14 +98,15 @@ internal class StreamCacheCleaner
 
     internal async Task CleanUpStreamAsync(StreamCacheTableRemover remover, StreamCacheTables streamTables, bool streamExists)
     {
-        var removedTableNames = await remover.RemoveObsoleteTablesAsync(streamTables);
-
-        if (!streamExists)
+        if (streamExists)
         {
-            _logger.LogWarning(
-                "Stream '{StreamId}' no longer exists but it still has stream cache tables. Please delete these tables, and their history tables, manually: {TableNames}.",
-                streamTables.StreamId,
-                string.Join(", ", streamTables.TableNames.Except(removedTableNames)));
+            await remover.RemoveObsoleteTablesAsync(streamTables);
+        }
+        else
+        {
+            // the removal of the stream did not remove its tables, or not all of them
+            _logger.LogInformation("Stream '{StreamId}' no longer exists. Removing all its stream cache tables.", streamTables.StreamId);
+            await remover.RemoveAllTablesAsync(streamTables.StreamId);
         }
     }
 

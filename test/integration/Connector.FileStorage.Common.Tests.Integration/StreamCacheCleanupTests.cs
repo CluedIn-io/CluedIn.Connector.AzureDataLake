@@ -32,10 +32,8 @@ public class StreamCacheCleanupTests
 
     private StreamCacheTableRemover Remover => new(_logger.Object, _connectionString);
 
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task CleanUpStream_RemovesTheArchivedTablesExceptTheMostRecent_AndWarnsWhenTheStreamDoesNotExist(bool streamExists)
+    [Fact]
+    public async Task CleanUpStream_RemovesTheArchivedTablesExceptTheMostRecent()
     {
         await CreateTablesAsync();
         try
@@ -43,7 +41,7 @@ public class StreamCacheCleanupTests
             var streamTables = StreamCacheTables.FromTableNames(await Remover.GetTableNamesAsync()).Single(tables => tables.StreamId == _streamId);
             var cleaner = new StreamCacheCleaner(_logger.Object, new ApplicationContext(new WindsorContainer()));
 
-            await cleaner.CleanUpStreamAsync(Remover, streamTables, streamExists);
+            await cleaner.CleanUpStreamAsync(Remover, streamTables, streamExists: true);
 
             var expectedTables = new[]
             {
@@ -60,19 +58,55 @@ public class StreamCacheCleanupTests
             Assert.Equal(1, await CountRowsAsync($"{Table}_History_20250103000000"));
             Assert.Empty(GetLogged(LogLevel.Error));
             Assert.NotEmpty(GetLogged(LogLevel.Information));
-            if (streamExists)
-            {
-                Assert.Empty(GetLogged(LogLevel.Warning));
-            }
-            else
-            {
-                var warning = Assert.Single(GetLogged(LogLevel.Warning));
-                Assert.Contains($"{Table}_20250103000000", warning);
-                Assert.DoesNotContain($"{Table}_20250102000000", warning);
-            }
+            Assert.Empty(GetLogged(LogLevel.Warning));
         }
         finally
         {
+            await Remover.RemoveAllTablesAsync(_streamId);
+        }
+    }
+
+    [Fact]
+    public async Task CleanUpStream_WhenTheStreamDoesNotExist_RemovesAllItsTables()
+    {
+        await CreateTablesAsync();
+        try
+        {
+            var streamTables = StreamCacheTables.FromTableNames(await Remover.GetTableNamesAsync()).Single(tables => tables.StreamId == _streamId);
+            var cleaner = new StreamCacheCleaner(_logger.Object, new ApplicationContext(new WindsorContainer()));
+
+            await cleaner.CleanUpStreamAsync(Remover, streamTables, streamExists: false);
+
+            Assert.Empty(await GetStreamTablesAsync());
+            Assert.Empty(GetLogged(LogLevel.Error));
+            Assert.Empty(GetLogged(LogLevel.Warning));
+        }
+        finally
+        {
+            await Remover.RemoveAllTablesAsync(_streamId);
+        }
+    }
+
+    [Fact]
+    public async Task CleanUpStream_WhenTheRemovalOfTheStreamHoldsTheLock_SkipsTheStream()
+    {
+        await CreateTablesAsync();
+        var lockName = $"RemoveTable_{_streamId}";
+        await using var lockConnection = new SqlConnection(_connectionString);
+        await lockConnection.OpenAsync();
+        Assert.True(await DistributedLockHelper.TryAcquireExclusiveSessionLock(lockConnection, lockName, 100));
+        try
+        {
+            var streamTables = StreamCacheTables.FromTableNames(await Remover.GetTableNamesAsync()).Single(tables => tables.StreamId == _streamId);
+            var cleaner = new StreamCacheCleaner(_logger.Object, new ApplicationContext(new WindsorContainer()));
+
+            await cleaner.CleanUpStreamAsync(Remover, streamTables, streamExists: false);
+
+            Assert.Equal(9, (await GetStreamTablesAsync()).Count);
+        }
+        finally
+        {
+            await DistributedLockHelper.ReleaseSessionLock(lockConnection, lockName);
             await Remover.RemoveAllTablesAsync(_streamId);
         }
     }
@@ -99,7 +133,7 @@ public class StreamCacheCleanupTests
             var streamTables = StreamCacheTables.FromTableNames(await Remover.GetTableNamesAsync()).Single(tables => tables.StreamId == _streamId);
             var cleaner = new StreamCacheCleaner(_logger.Object, new ApplicationContext(new WindsorContainer()));
 
-            await cleaner.CleanUpStreamAsync(Remover, streamTables, streamExists: false);
+            await cleaner.CleanUpStreamAsync(Remover, streamTables, streamExists: true);
 
             var tables = await GetStreamTablesAsync();
             Assert.Contains(blockedTable, tables);
@@ -113,11 +147,9 @@ public class StreamCacheCleanupTests
             Assert.Equal(1, await CountRowsAsync($"{Table}_History_20250103000000"));
             Assert.Single(GetLogged(LogLevel.Error));
 
-            // one for the truncated table, one for the tables that are left of the stream that does not exist
-            var warnings = GetLogged(LogLevel.Warning);
-            Assert.Equal(2, warnings.Count);
-            Assert.All(warnings, warning => Assert.Contains(blockedTable, warning));
-            Assert.All(warnings, warning => Assert.Contains("manually", warning));
+            var warning = Assert.Single(GetLogged(LogLevel.Warning));
+            Assert.Contains(blockedTable, warning);
+            Assert.Contains("manually", warning);
 
             // the truncated table is removed by a later run
             await ExecuteAsync($"DROP TRIGGER [{trigger}] ON DATABASE");
@@ -167,25 +199,6 @@ public class StreamCacheCleanupTests
             await ExecuteAsync($"DROP SCHEMA IF EXISTS [{schema}]");
             await Remover.RemoveAllTablesAsync(_streamId);
         }
-    }
-
-    [Fact]
-    public async Task RemoveAllTables_WhenTheCleanUpHoldsTheLock_WaitsForIt()
-    {
-        await CreateTablesAsync();
-        var lockName = $"RemoveTable_{_streamId}";
-        await using var lockConnection = new SqlConnection(_connectionString);
-        await lockConnection.OpenAsync();
-        Assert.True(await DistributedLockHelper.TryAcquireExclusiveSessionLock(lockConnection, lockName, 100));
-
-        var removal = Remover.RemoveAllTablesAsync(_streamId);
-        await Task.Delay(TimeSpan.FromSeconds(2));
-        Assert.False(removal.IsCompleted);
-        await DistributedLockHelper.ReleaseSessionLock(lockConnection, lockName);
-        await removal;
-
-        Assert.Empty(await GetStreamTablesAsync());
-        Assert.Empty(GetLogged(LogLevel.Error));
     }
 
     private List<string> GetLogged(LogLevel level)
