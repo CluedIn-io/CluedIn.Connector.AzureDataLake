@@ -169,6 +169,25 @@ public class StreamCacheCleanupTests
         }
     }
 
+    [Fact]
+    public async Task RemoveAllTables_WhenTheCleanUpHoldsTheLock_WaitsForIt()
+    {
+        await CreateTablesAsync();
+        var lockName = $"RemoveTable_{_streamId}";
+        await using var lockConnection = new SqlConnection(_connectionString);
+        await lockConnection.OpenAsync();
+        Assert.True(await DistributedLockHelper.TryAcquireExclusiveSessionLock(lockConnection, lockName, 100));
+
+        var removal = Remover.RemoveAllTablesAsync(_streamId);
+        await Task.Delay(TimeSpan.FromSeconds(2));
+        Assert.False(removal.IsCompleted);
+        await DistributedLockHelper.ReleaseSessionLock(lockConnection, lockName);
+        await removal;
+
+        Assert.Empty(await GetStreamTablesAsync());
+        Assert.Empty(GetLogged(LogLevel.Error));
+    }
+
     private List<string> GetLogged(LogLevel level)
     {
         return _logger.Invocations

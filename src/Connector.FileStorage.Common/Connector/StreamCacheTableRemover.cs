@@ -14,7 +14,10 @@ namespace CluedIn.Connector.FileStorage.Common.Connector;
 /// </summary>
 internal class StreamCacheTableRemover
 {
-    private const int RemoveTableLockTimeoutInMilliseconds = 100;
+    private const int RemoveObsoleteTablesLockTimeoutInMilliseconds = 100;
+
+    // long enough for the daily clean up of the stream to finish, the removal of a stream is not retried
+    private const int RemoveAllTablesLockTimeoutInMilliseconds = 5 * 60 * 1000;
 
     private readonly ILogger _logger;
     private readonly string _connectionString;
@@ -41,7 +44,7 @@ internal class StreamCacheTableRemover
     /// </summary>
     public Task RemoveAllTablesAsync(Guid streamId)
     {
-        return RunWithLockAsync(streamId, async connection =>
+        return RunWithLockAsync(streamId, RemoveAllTablesLockTimeoutInMilliseconds, async connection =>
         {
             var tableNames = await GetTableNamesAsync(connection);
             var streamTables = StreamCacheTables.FromTableNames(tableNames).SingleOrDefault(tables => tables.StreamId == streamId);
@@ -70,7 +73,7 @@ internal class StreamCacheTableRemover
             return removedTableNames;
         }
 
-        await RunWithLockAsync(streamTables.StreamId, async connection =>
+        await RunWithLockAsync(streamTables.StreamId, RemoveObsoleteTablesLockTimeoutInMilliseconds, async connection =>
         {
             foreach (var tableName in obsoleteTableNames)
             {
@@ -83,14 +86,14 @@ internal class StreamCacheTableRemover
         return removedTableNames;
     }
 
-    private async Task RunWithLockAsync(Guid streamId, Func<SqlConnection, Task> action)
+    private async Task RunWithLockAsync(Guid streamId, int lockTimeoutInMilliseconds, Func<SqlConnection, Task> action)
     {
         await using var connection = new SqlConnection(_connectionString);
         await connection.OpenAsync();
 
         // a lock of the session, because each table is removed in a transaction of its own
         var lockName = $"RemoveTable_{streamId}";
-        if (!await DistributedLockHelper.TryAcquireExclusiveSessionLock(connection, lockName, RemoveTableLockTimeoutInMilliseconds))
+        if (!await DistributedLockHelper.TryAcquireExclusiveSessionLock(connection, lockName, lockTimeoutInMilliseconds))
         {
             _logger.LogInformation("Unable to acquire lock to remove table for Stream '{StreamId}'. Skipping removal.", streamId);
             return;
