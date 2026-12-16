@@ -26,7 +26,8 @@ internal class StreamCacheTableRemover
     }
 
     /// <summary>
-    /// Gets the names of the tables in the stream cache database, without the history tables.
+    /// Gets the names of the tables in the dbo schema of the stream cache database, without the history tables. Only tables of that
+    /// schema are removed.
     /// </summary>
     public async Task<IReadOnlyList<string>> GetTableNamesAsync()
     {
@@ -115,6 +116,7 @@ internal class StreamCacheTableRemover
             SELECT TABLE_NAME
             FROM INFORMATION_SCHEMA.TABLES
             WHERE TABLE_TYPE = 'BASE TABLE'
+            AND TABLE_SCHEMA = 'dbo'
             AND TABLE_NAME NOT LIKE '%History%'
             """;
         var list = new List<string>();

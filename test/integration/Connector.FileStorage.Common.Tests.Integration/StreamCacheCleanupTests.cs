@@ -143,6 +143,32 @@ public class StreamCacheCleanupTests
         Assert.Empty(GetLogged(LogLevel.Error));
     }
 
+    [Fact]
+    public async Task CleanUpStream_IgnoresTheTablesOfOtherSchemas()
+    {
+        await CreateTablesAsync();
+        var schema = $"xunit_{_streamId:N}";
+        await ExecuteAsync($"EXEC('CREATE SCHEMA [{schema}]')");
+        try
+        {
+            // a table with the name of the most recent archive, it would make that archive look obsolete
+            await ExecuteAsync($"CREATE TABLE [{schema}].[{Table}_20250103000000] ([Id] INT)");
+            var streamTables = StreamCacheTables.FromTableNames(await Remover.GetTableNamesAsync()).Single(tables => tables.StreamId == _streamId);
+            var cleaner = new StreamCacheCleaner(_logger.Object, new ApplicationContext(new WindsorContainer()));
+
+            await cleaner.CleanUpStreamAsync(Remover, streamTables, streamExists: true);
+
+            Assert.Equal(1, await CountRowsAsync($"{Table}_20250103000000"));
+            Assert.DoesNotContain($"{Table}_20250102000000", await GetStreamTablesAsync());
+        }
+        finally
+        {
+            await ExecuteAsync($"DROP TABLE IF EXISTS [{schema}].[{Table}_20250103000000]");
+            await ExecuteAsync($"DROP SCHEMA IF EXISTS [{schema}]");
+            await Remover.RemoveAllTablesAsync(_streamId);
+        }
+    }
+
     private List<string> GetLogged(LogLevel level)
     {
         return _logger.Invocations
