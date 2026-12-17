@@ -6,16 +6,17 @@ using System.Linq;
 namespace CluedIn.Connector.FileStorage.Common.Connector;
 
 /// <summary>
-/// The stream cache tables of a stream, without the history tables that belong to them.
+/// The stream cache tables of a stream. A history table is named after the table it belongs to, and removed with it.
 /// </summary>
 /// <param name="StreamId">The stream.</param>
-/// <param name="TableNames">All the tables of the stream.</param>
+/// <param name="TableNames">All the tables of the stream, also those whose history table is the only one left.</param>
 /// <param name="ArchivedTableNames">Those with a date suffix, which were renamed when the stream was archived, most recent first.</param>
 internal sealed record StreamCacheTables(Guid StreamId, IReadOnlyList<string> TableNames, IReadOnlyList<string> ArchivedTableNames)
 {
     internal const string ArchiveDateFormat = "yyyyMMddHHmmss";
 
     private const string TablePrefix = "Stream_";
+    private const string HistorySuffix = "_History";
     private const int GuidLength = 36;
 
     /// <summary>
@@ -29,8 +30,11 @@ internal sealed record StreamCacheTables(Guid StreamId, IReadOnlyList<string> Ta
     public static IReadOnlyList<StreamCacheTables> FromTableNames(IEnumerable<string> tableNames)
     {
         return tableNames
-            .Select(tableName => (TableName: tableName, IsStreamTable: TryParse(tableName, out var streamId, out var suffix), StreamId: streamId, Suffix: suffix))
+            .Select(tableName => (IsStreamTable: TryParse(tableName, out var streamId, out var suffix), StreamId: streamId, Suffix: suffix))
             .Where(table => table.IsStreamTable)
+            .Select(table => (table.StreamId, Suffix: GetTableSuffix(table.Suffix)))
+            .Distinct()
+            .Select(table => (TableName: $"{TablePrefix}{table.StreamId}{table.Suffix}", table.StreamId, table.Suffix))
             .GroupBy(table => table.StreamId)
             .Select(group => new StreamCacheTables(
                 group.Key,
@@ -57,6 +61,16 @@ internal sealed record StreamCacheTables(Guid StreamId, IReadOnlyList<string> Ta
 
         suffix = tableName[nameLength..];
         return suffix.Length == 0 || suffix[0] == '_';
+    }
+
+    /// <summary>
+    /// The suffix of the table that a history table belongs to: Stream_{id}_History_{date} belongs to Stream_{id}_{date}.
+    /// </summary>
+    private static string GetTableSuffix(string suffix)
+    {
+        return suffix.StartsWith(HistorySuffix, StringComparison.Ordinal) && (suffix.Length == HistorySuffix.Length || suffix[HistorySuffix.Length] == '_')
+            ? suffix[HistorySuffix.Length..]
+            : suffix;
     }
 
     private static bool IsArchiveSuffix(string suffix)

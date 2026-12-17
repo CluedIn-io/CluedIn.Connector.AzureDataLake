@@ -1,13 +1,11 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
+using System.Data;
 using System.Threading;
 using System.Threading.Tasks;
 
 using CluedIn.Connector.FileStorage.Common.Connector;
 using CluedIn.Core;
-using CluedIn.Core.Data.Relational;
-using CluedIn.Core.Streams;
 
 using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.Logging;
@@ -84,15 +82,62 @@ internal class StreamCacheCleaner
 
             // The tables are read before the streams, so that the stream of a table that has just been created is not seen as removed.
             var tableNames = await remover.GetTableNamesAsync();
-            var streamIds = await GetStreamIdsAsync();
-            foreach (var streamTables in StreamCacheTables.FromTableNames(tableNames))
-            {
-                await CleanUpStreamAsync(remover, streamTables, streamIds.Contains(streamTables.StreamId));
-            }
+            await CleanUpTablesAsync(remover, tableNames, () => StreamsHelper.GetAllStreamIdsAsync(_applicationContext), () => KeepAliveAsync(lockConnection));
         }
         finally
         {
-            await DistributedLockHelper.ReleaseSessionLock(lockConnection, LockName);
+            // a connection that was closed by an error has lost its lock
+            if (lockConnection.State == ConnectionState.Open)
+            {
+                await DistributedLockHelper.ReleaseSessionLock(lockConnection, LockName);
+            }
+        }
+    }
+
+    /// <param name="keepAliveAsync">Called before each stream. Returns false when the lock of the clean up was lost.</param>
+    internal async Task CleanUpTablesAsync(
+        StreamCacheTableRemover remover,
+        IReadOnlyList<string> tableNames,
+        Func<Task<HashSet<Guid>>> getStreamIdsAsync,
+        Func<Task<bool>> keepAliveAsync)
+    {
+        var allStreamTables = StreamCacheTables.FromTableNames(tableNames);
+        if (allStreamTables.Count == 0)
+        {
+            return;
+        }
+
+        var streamIds = await getStreamIdsAsync();
+
+        // the tables of every stream would be removed, it is far more likely that the streams could not be read
+        var canRemoveStreams = streamIds.Count > 0;
+        if (!canRemoveStreams)
+        {
+            _logger.LogWarning("No streams were found. Skipping the removal of the stream cache tables of the streams that no longer exist.");
+        }
+
+        foreach (var streamTables in allStreamTables)
+        {
+            if (!await keepAliveAsync())
+            {
+                _logger.LogWarning("The lock of the clean up of stream cache tables was lost. Skipping the other streams until the next run.");
+                return;
+            }
+
+            var streamExists = streamIds.Contains(streamTables.StreamId);
+            if (!streamExists && !canRemoveStreams)
+            {
+                continue;
+            }
+
+            try
+            {
+                await CleanUpStreamAsync(remover, streamTables, streamExists);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Error cleaning up the stream cache tables of Stream '{StreamId}'.", streamTables.StreamId);
+            }
         }
     }
 
@@ -110,19 +155,18 @@ internal class StreamCacheCleaner
         }
     }
 
-    private async Task<HashSet<Guid>> GetStreamIdsAsync()
+    /// <summary>
+    /// Uses the connection that holds the lock, so that it is not closed as idle during a long run, which would release the lock.
+    /// </summary>
+    private static async Task<bool> KeepAliveAsync(SqlConnection lockConnection)
     {
-        var streamIds = new HashSet<Guid>();
-        var streamRepository = _applicationContext.Container.Resolve<IStreamRepository>();
-        var orgDataStore = _applicationContext.System.Organization.DataStores.GetDataStore<OrganizationProfile>();
-        var organizationProfiles = await orgDataStore.SelectAsync(_applicationContext.System.CreateExecutionContext(), _ => true);
-        foreach (var organizationProfile in organizationProfiles)
+        if (lockConnection.State != ConnectionState.Open)
         {
-            var executionContext = _applicationContext.CreateExecutionContext(organizationProfile.Id);
-            var streams = await streamRepository.GetAllStreamsEx(executionContext);
-            streamIds.UnionWith(streams.Select(stream => stream.Id));
+            return false;
         }
 
-        return streamIds;
+        await using var command = new SqlCommand("SELECT 1", lockConnection);
+        _ = await command.ExecuteScalarAsync();
+        return true;
     }
 }

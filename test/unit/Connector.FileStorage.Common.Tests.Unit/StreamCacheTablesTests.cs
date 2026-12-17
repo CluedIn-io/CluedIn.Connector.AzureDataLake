@@ -53,6 +53,16 @@ public class StreamCacheTablesTests
         Assert.All(tables, streamTables => Assert.Empty(streamTables.ObsoleteTableNames));
     }
 
+    [Fact]
+    public void FromTableNames_NamesAHistoryTableAfterItsTable()
+    {
+        var tables = Assert.Single(StreamCacheTables.FromTableNames(
+            new[] { _table, $"{_table}_History", $"{_table}_History_20250101000000", $"{_table}_ExportHistory_ExportHistory", $"{_table}_HistoryOther" }));
+
+        Assert.Equal(new[] { _table, $"{_table}_20250101000000", $"{_table}_ExportHistory_ExportHistory", $"{_table}_HistoryOther" }, tables.TableNames);
+        Assert.Equal(new[] { $"{_table}_20250101000000" }, tables.ArchivedTableNames);
+    }
+
     [Theory]
     [InlineData("Other")]
     [InlineData("Stream_")]

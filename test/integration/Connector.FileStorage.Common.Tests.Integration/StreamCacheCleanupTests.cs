@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Text;
 using System.Threading.Tasks;
 
 using Castle.Windsor;
@@ -26,7 +25,7 @@ public class StreamCacheCleanupTests
 {
     private readonly Guid _streamId = Guid.NewGuid();
     private readonly Mock<ILogger> _logger = new();
-    private readonly string _connectionString = Encoding.UTF8.GetString(Convert.FromBase64String(Environment.GetEnvironmentVariable("INTEGRATIONTEST_STREAMCACHE") ?? string.Empty));
+    private readonly string _connectionString = StreamCacheTestConnection.ConnectionString;
 
     private string Table => CacheTableHelper.GetCacheTableName(_streamId);
 
@@ -35,9 +34,9 @@ public class StreamCacheCleanupTests
     [Fact]
     public async Task CleanUpStream_RemovesTheArchivedTablesExceptTheMostRecent()
     {
-        await CreateTablesAsync();
         try
         {
+            await CreateTablesAsync();
             var streamTables = StreamCacheTables.FromTableNames(await Remover.GetTableNamesAsync()).Single(tables => tables.StreamId == _streamId);
             var cleaner = new StreamCacheCleaner(_logger.Object, new ApplicationContext(new WindsorContainer()));
 
@@ -69,9 +68,9 @@ public class StreamCacheCleanupTests
     [Fact]
     public async Task CleanUpStream_WhenTheStreamDoesNotExist_RemovesAllItsTables()
     {
-        await CreateTablesAsync();
         try
         {
+            await CreateTablesAsync();
             var streamTables = StreamCacheTables.FromTableNames(await Remover.GetTableNamesAsync()).Single(tables => tables.StreamId == _streamId);
             var cleaner = new StreamCacheCleaner(_logger.Object, new ApplicationContext(new WindsorContainer()));
 
@@ -90,13 +89,13 @@ public class StreamCacheCleanupTests
     [Fact]
     public async Task CleanUpStream_WhenTheRemovalOfTheStreamHoldsTheLock_SkipsTheStream()
     {
-        await CreateTablesAsync();
         var lockName = $"RemoveTable_{_streamId}";
         await using var lockConnection = new SqlConnection(_connectionString);
-        await lockConnection.OpenAsync();
-        Assert.True(await DistributedLockHelper.TryAcquireExclusiveSessionLock(lockConnection, lockName, 100));
         try
         {
+            await CreateTablesAsync();
+            await lockConnection.OpenAsync();
+            Assert.True(await DistributedLockHelper.TryAcquireExclusiveSessionLock(lockConnection, lockName, 100));
             var streamTables = StreamCacheTables.FromTableNames(await Remover.GetTableNamesAsync()).Single(tables => tables.StreamId == _streamId);
             var cleaner = new StreamCacheCleaner(_logger.Object, new ApplicationContext(new WindsorContainer()));
 
@@ -106,7 +105,8 @@ public class StreamCacheCleanupTests
         }
         finally
         {
-            await DistributedLockHelper.ReleaseSessionLock(lockConnection, lockName);
+            // closing the connection releases the lock
+            await lockConnection.CloseAsync();
             await Remover.RemoveAllTablesAsync(_streamId);
         }
     }
@@ -114,22 +114,22 @@ public class StreamCacheCleanupTests
     [Fact]
     public async Task CleanUpStream_WhenATableCannotBeDropped_TruncatesIt()
     {
-        await CreateTablesAsync();
         var blockedTable = $"{Table}_20250102000000";
         var blockedHistoryTable = $"{Table}_History_20250102000000";
         var trigger = $"PreventDrop_{_streamId}";
-
-        // only prevents the drop of that table, the database is shared with other tests
-        await ExecuteAsync($"""
-            CREATE TRIGGER [{trigger}] ON DATABASE FOR DROP_TABLE AS
-            IF EVENTDATA().value('(/EVENT_INSTANCE/ObjectName)[1]', 'nvarchar(256)') = N'{blockedTable}'
-            BEGIN
-                RAISERROR('Simulated failure to drop the table.', 16, 1);
-                ROLLBACK;
-            END
-            """);
         try
         {
+            await CreateTablesAsync();
+
+            // only prevents the drop of that table, the database is shared with other tests
+            await ExecuteAsync($"""
+                CREATE TRIGGER [{trigger}] ON DATABASE FOR DROP_TABLE AS
+                IF EVENTDATA().value('(/EVENT_INSTANCE/ObjectName)[1]', 'nvarchar(256)') = N'{blockedTable}'
+                BEGIN
+                    RAISERROR('Simulated failure to drop the table.', 16, 1);
+                    ROLLBACK;
+                END
+                """);
             var streamTables = StreamCacheTables.FromTableNames(await Remover.GetTableNamesAsync()).Single(tables => tables.StreamId == _streamId);
             var cleaner = new StreamCacheCleaner(_logger.Object, new ApplicationContext(new WindsorContainer()));
 
@@ -167,22 +167,29 @@ public class StreamCacheCleanupTests
     [Fact]
     public async Task RemoveAllTables_RemovesEveryTableOfTheStream()
     {
-        await CreateTablesAsync();
+        try
+        {
+            await CreateTablesAsync();
 
-        await Remover.RemoveAllTablesAsync(_streamId);
+            await Remover.RemoveAllTablesAsync(_streamId);
 
-        Assert.Empty(await GetStreamTablesAsync());
-        Assert.Empty(GetLogged(LogLevel.Error));
+            Assert.Empty(await GetStreamTablesAsync());
+            Assert.Empty(GetLogged(LogLevel.Error));
+        }
+        finally
+        {
+            await Remover.RemoveAllTablesAsync(_streamId);
+        }
     }
 
     [Fact]
     public async Task CleanUpStream_IgnoresTheTablesOfOtherSchemas()
     {
-        await CreateTablesAsync();
         var schema = $"xunit_{_streamId:N}";
-        await ExecuteAsync($"EXEC('CREATE SCHEMA [{schema}]')");
         try
         {
+            await CreateTablesAsync();
+            await ExecuteAsync($"EXEC('CREATE SCHEMA [{schema}]')");
             // a table with the name of the most recent archive, it would make that archive look obsolete
             await ExecuteAsync($"CREATE TABLE [{schema}].[{Table}_20250103000000] ([Id] INT)");
             var streamTables = StreamCacheTables.FromTableNames(await Remover.GetTableNamesAsync()).Single(tables => tables.StreamId == _streamId);
@@ -199,6 +206,90 @@ public class StreamCacheCleanupTests
             await ExecuteAsync($"DROP SCHEMA IF EXISTS [{schema}]");
             await Remover.RemoveAllTablesAsync(_streamId);
         }
+    }
+
+    [Fact]
+    public async Task CleanUpTables_WhenNoStreamsAreFound_KeepsTheTablesOfTheStreamsThatDoNotExist()
+    {
+        try
+        {
+            await CreateTablesAsync();
+            var cleaner = new StreamCacheCleaner(_logger.Object, new ApplicationContext(new WindsorContainer()));
+
+            await cleaner.CleanUpTablesAsync(Remover, await GetOwnTableNamesAsync(), () => Task.FromResult(new HashSet<Guid>()), () => Task.FromResult(true));
+
+            Assert.Equal(9, (await GetStreamTablesAsync()).Count);
+            Assert.Contains(GetLogged(LogLevel.Warning), warning => warning.Contains("No streams were found"));
+        }
+        finally
+        {
+            await Remover.RemoveAllTablesAsync(_streamId);
+        }
+    }
+
+    [Fact]
+    public async Task CleanUpTables_WhenOnlyHistoryTablesAreLeft_RemovesThem()
+    {
+        try
+        {
+            await ExecuteAsync($"CREATE TABLE [{Table}_History_20250101000000] ([Id] INT)");
+            await ExecuteAsync($"CREATE TABLE [{StorageExportEntitiesJobBase.GetExportHistoryTableName(_streamId)}] ([Id] INT)");
+            var cleaner = new StreamCacheCleaner(_logger.Object, new ApplicationContext(new WindsorContainer()));
+
+            await cleaner.CleanUpTablesAsync(Remover, await GetOwnTableNamesAsync(), () => Task.FromResult(new HashSet<Guid> { Guid.NewGuid() }), () => Task.FromResult(true));
+
+            Assert.Empty(await GetStreamTablesAsync());
+            Assert.Empty(GetLogged(LogLevel.Error));
+        }
+        finally
+        {
+            await Remover.RemoveAllTablesAsync(_streamId);
+        }
+    }
+
+    [Fact]
+    public async Task CleanUpTables_WhenTheLockIsLost_SkipsTheStreams()
+    {
+        try
+        {
+            await CreateTablesAsync();
+            var cleaner = new StreamCacheCleaner(_logger.Object, new ApplicationContext(new WindsorContainer()));
+
+            await cleaner.CleanUpTablesAsync(Remover, await GetOwnTableNamesAsync(), () => Task.FromResult(new HashSet<Guid> { Guid.NewGuid() }), () => Task.FromResult(false));
+
+            Assert.Equal(9, (await GetStreamTablesAsync()).Count);
+        }
+        finally
+        {
+            await Remover.RemoveAllTablesAsync(_streamId);
+        }
+    }
+
+    [Fact]
+    public async Task RemoveAllTables_WithQuotesAndBracketsInTheName_RemovesTheTable()
+    {
+        try
+        {
+            var tableName = $"{Table}_o'x]y";
+            await ExecuteAsync($"CREATE TABLE [{tableName.Replace("]", "]]")}] ([Id] INT)");
+
+            await Remover.RemoveAllTablesAsync(_streamId);
+
+            Assert.Empty(await GetStreamTablesAsync());
+            Assert.Empty(GetLogged(LogLevel.Error));
+        }
+        finally
+        {
+            await Remover.RemoveAllTablesAsync(_streamId);
+        }
+    }
+
+    /// <summary>
+    /// The tables of the test's stream only: the clean up of the tables of other tests would remove them.
+    /// </summary>
+    private async Task<IReadOnlyList<string>> GetOwnTableNamesAsync()
+    {
+        return (await Remover.GetTableNamesAsync()).Where(name => name.StartsWith(Table, StringComparison.Ordinal)).ToList();
     }
 
     private List<string> GetLogged(LogLevel level)

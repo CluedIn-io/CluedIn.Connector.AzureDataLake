@@ -3,9 +3,12 @@ using System.Collections.Generic;
 using System.Data;
 using System.Linq;
 using System.Threading.Tasks;
+using System.Transactions;
 
 using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.Logging;
+
+using IsolationLevel = System.Data.IsolationLevel;
 
 namespace CluedIn.Connector.FileStorage.Common.Connector;
 
@@ -26,14 +29,15 @@ internal class StreamCacheTableRemover
     }
 
     /// <summary>
-    /// Gets the names of the tables in the dbo schema of the stream cache database, without the history tables. Only tables of that
+    /// Gets the names of the tables in the dbo schema of the stream cache database, history tables included. Only tables of that
     /// schema are removed.
     /// </summary>
     public async Task<IReadOnlyList<string>> GetTableNamesAsync()
     {
+        using var suppressScope = new TransactionScope(TransactionScopeOption.Suppress, TransactionScopeAsyncFlowOption.Enabled);
         await using var connection = new SqlConnection(_connectionString);
         await connection.OpenAsync();
-        return await GetTableNamesAsync(connection);
+        return await GetTableNamesAsync(connection, streamId: null);
     }
 
     /// <summary>
@@ -43,17 +47,12 @@ internal class StreamCacheTableRemover
     {
         return RunWithLockAsync(streamId, async connection =>
         {
-            var tableNames = await GetTableNamesAsync(connection);
+            var tableNames = await GetTableNamesAsync(connection, streamId);
             var streamTables = StreamCacheTables.FromTableNames(tableNames).SingleOrDefault(tables => tables.StreamId == streamId);
             if (streamTables != null)
             {
-                foreach (var tableName in streamTables.TableNames)
-                {
-                    _ = await TryDropOrTruncateCacheTableAsync(connection, streamId, tableName);
-                }
+                await DropOrTruncateCacheTablesAsync(connection, streamId, streamTables.TableNames);
             }
-
-            await DropExportHistoryTableAsync(connection, streamId);
         });
     }
 
@@ -68,17 +67,13 @@ internal class StreamCacheTableRemover
             return;
         }
 
-        await RunWithLockAsync(streamTables.StreamId, async connection =>
-        {
-            foreach (var tableName in obsoleteTableNames)
-            {
-                _ = await TryDropOrTruncateCacheTableAsync(connection, streamTables.StreamId, tableName);
-            }
-        });
+        await RunWithLockAsync(streamTables.StreamId, connection => DropOrTruncateCacheTablesAsync(connection, streamTables.StreamId, obsoleteTableNames));
     }
 
     private async Task RunWithLockAsync(Guid streamId, Func<SqlConnection, Task> action)
     {
+        // the tables are removed in transactions of their own, not in one that the caller may have
+        using var suppressScope = new TransactionScope(TransactionScopeOption.Suppress, TransactionScopeAsyncFlowOption.Enabled);
         await using var connection = new SqlConnection(_connectionString);
         await connection.OpenAsync();
 
@@ -104,15 +99,20 @@ internal class StreamCacheTableRemover
         }
     }
 
-    private static async Task<IReadOnlyList<string>> GetTableNamesAsync(SqlConnection connection)
+    private static async Task<IReadOnlyList<string>> GetTableNamesAsync(SqlConnection connection, Guid? streamId)
     {
-        const string getTablesSql = """
+        var getTablesSql = """
             SELECT TABLE_NAME
             FROM INFORMATION_SCHEMA.TABLES
             WHERE TABLE_TYPE = 'BASE TABLE'
             AND TABLE_SCHEMA = 'dbo'
-            AND TABLE_NAME NOT LIKE '%History%'
             """;
+        if (streamId.HasValue)
+        {
+            // [_] because _ matches any character
+            getTablesSql += $"\nAND TABLE_NAME LIKE 'Stream[_]{streamId.Value}%'";
+        }
+
         var list = new List<string>();
         await using var command = new SqlCommand(getTablesSql, connection)
         {
@@ -127,41 +127,49 @@ internal class StreamCacheTableRemover
         return list;
     }
 
-    private async Task<bool> TryDropOrTruncateCacheTableAsync(SqlConnection connection, Guid streamId, string tableName)
+    private async Task DropOrTruncateCacheTablesAsync(SqlConnection connection, Guid streamId, IEnumerable<string> tableNames)
+    {
+        foreach (var tableName in tableNames)
+        {
+            // an error that closed the connection fails every other table too, they are removed by the next daily clean up
+            if (connection.State != ConnectionState.Open)
+            {
+                _logger.LogWarning("The connection to the stream cache database was closed. Skipping the other tables of Stream '{StreamId}'.", streamId);
+                return;
+            }
+
+            await DropOrTruncateCacheTableAsync(connection, streamId, tableName);
+        }
+    }
+
+    private async Task DropOrTruncateCacheTableAsync(SqlConnection connection, Guid streamId, string tableName)
     {
         _logger.LogInformation("Dropping table {TableName} for Stream '{StreamId}'.", tableName, streamId);
         try
         {
-            await DropCacheTableAsync(connection, streamId, tableName);
+            await ExecuteOnCacheTableAsync(connection, streamId, tableName, "DROP TABLE");
             _logger.LogInformation("Dropped table {TableName} for Stream '{StreamId}'.", tableName, streamId);
-            return true;
+            return;
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Failed to drop table {TableName} for Stream '{StreamId}'. Truncating it instead.", tableName, streamId);
         }
 
+        if (connection.State != ConnectionState.Open)
+        {
+            return;
+        }
+
         try
         {
-            await TruncateCacheTableAsync(connection, streamId, tableName);
+            await ExecuteOnCacheTableAsync(connection, streamId, tableName, "TRUNCATE TABLE");
             _logger.LogWarning("Table {TableName} for Stream '{StreamId}' was truncated because it could not be dropped. Please remove it, and its history table, manually.", tableName, streamId);
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Failed to truncate table {TableName} for Stream '{StreamId}'. Please remove it, and its history table, manually.", tableName, streamId);
         }
-
-        return false;
-    }
-
-    private static Task DropCacheTableAsync(SqlConnection connection, Guid streamId, string tableName)
-    {
-        return ExecuteOnCacheTableAsync(connection, streamId, tableName, "DROP TABLE");
-    }
-
-    private static Task TruncateCacheTableAsync(SqlConnection connection, Guid streamId, string tableName)
-    {
-        return ExecuteOnCacheTableAsync(connection, streamId, tableName, "TRUNCATE TABLE");
     }
 
     /// <summary>
@@ -171,17 +179,23 @@ internal class StreamCacheTableRemover
     private static async Task ExecuteOnCacheTableAsync(SqlConnection connection, Guid streamId, string tableName, string statement)
     {
         var prefix = CacheTableHelper.GetCacheTableName(streamId);
-        var suffix = tableName[prefix.Length..].Replace("]", "]]").Replace("'", "''");
+        var suffix = tableName[prefix.Length..];
+        var table = QuoteTableName($"{prefix}{suffix}");
+        var historyTable = QuoteTableName($"{prefix}_History{suffix}");
+
+        // a quote is doubled in a string literal only, not in an identifier
         var sql =
             $"""
-             IF OBJECTPROPERTY(OBJECT_ID(N'[dbo].[{prefix}{suffix}]'), 'TableTemporalType') = 2
-             ALTER TABLE [dbo].[{prefix}{suffix}] SET ( SYSTEM_VERSIONING = OFF  );
-             IF  EXISTS (SELECT * FROM sys.objects WHERE object_id = OBJECT_ID(N'[dbo].[{prefix}{suffix}]') AND type in (N'U'))
-             {statement} [dbo].[{prefix}{suffix}];
-             IF  EXISTS (SELECT * FROM sys.objects WHERE object_id = OBJECT_ID(N'[dbo].[{prefix}_History{suffix}]') AND type in (N'U'))
-             {statement} [dbo].[{prefix}_History{suffix}];
+             IF OBJECTPROPERTY(OBJECT_ID(N'{table.Replace("'", "''")}'), 'TableTemporalType') = 2
+             ALTER TABLE {table} SET ( SYSTEM_VERSIONING = OFF  );
+             IF  EXISTS (SELECT * FROM sys.objects WHERE object_id = OBJECT_ID(N'{table.Replace("'", "''")}') AND type in (N'U'))
+             {statement} {table};
+             IF  EXISTS (SELECT * FROM sys.objects WHERE object_id = OBJECT_ID(N'{historyTable.Replace("'", "''")}') AND type in (N'U'))
+             {statement} {historyTable};
              """;
-        await using var transaction = (SqlTransaction)await connection.BeginTransactionAsync();
+
+        // DDL is not allowed in a snapshot transaction, which a pooled connection may have been left in
+        await using var transaction = (SqlTransaction)await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted);
         await using var command = new SqlCommand(sql, connection, transaction)
         {
             CommandType = CommandType.Text
@@ -190,18 +204,8 @@ internal class StreamCacheTableRemover
         await transaction.CommitAsync();
     }
 
-    private async Task DropExportHistoryTableAsync(SqlConnection connection, Guid streamId)
+    private static string QuoteTableName(string tableName)
     {
-        var tableName = StorageExportEntitiesJobBase.GetExportHistoryTableName(streamId);
-        var dropTableSql = $"""
-                            IF  EXISTS (SELECT * FROM sys.objects WHERE object_id = OBJECT_ID(N'[dbo].[{tableName}]') AND type in (N'U'))
-                            DROP TABLE [dbo].[{tableName}];
-                            """;
-        await using var dropCommand = new SqlCommand(dropTableSql, connection)
-        {
-            CommandType = CommandType.Text
-        };
-        _ = await dropCommand.ExecuteNonQueryAsync();
-        _logger.LogInformation("Dropped export history table {TableName} for Stream '{StreamId}' if it existed.", tableName, streamId);
+        return $"[dbo].[{tableName.Replace("]", "]]")}]";
     }
 }
