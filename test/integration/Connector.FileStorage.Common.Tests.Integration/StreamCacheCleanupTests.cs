@@ -216,7 +216,7 @@ public class StreamCacheCleanupTests
             await CreateTablesAsync();
             var cleaner = new StreamCacheCleaner(_logger.Object, new ApplicationContext(new WindsorContainer()));
 
-            await cleaner.CleanUpTablesAsync(Remover, await GetOwnTableNamesAsync(), () => Task.FromResult(new HashSet<Guid>()), () => Task.FromResult(true));
+            await cleaner.CleanUpTablesAsync(Remover, await GetOwnTableNamesAsync(), () => Task.FromResult(new HashSet<Guid>()), _ => Task.FromResult(true), () => Task.FromResult(true));
 
             Assert.Equal(9, (await GetStreamTablesAsync()).Count);
             Assert.Contains(GetLogged(LogLevel.Warning), warning => warning.Contains("No streams were found"));
@@ -236,7 +236,7 @@ public class StreamCacheCleanupTests
             await ExecuteAsync($"CREATE TABLE [{StorageExportEntitiesJobBase.GetExportHistoryTableName(_streamId)}] ([Id] INT)");
             var cleaner = new StreamCacheCleaner(_logger.Object, new ApplicationContext(new WindsorContainer()));
 
-            await cleaner.CleanUpTablesAsync(Remover, await GetOwnTableNamesAsync(), () => Task.FromResult(new HashSet<Guid> { Guid.NewGuid() }), () => Task.FromResult(true));
+            await cleaner.CleanUpTablesAsync(Remover, await GetOwnTableNamesAsync(), () => Task.FromResult(new HashSet<Guid> { Guid.NewGuid() }), _ => Task.FromResult(true), () => Task.FromResult(true));
 
             Assert.Empty(await GetStreamTablesAsync());
             Assert.Empty(GetLogged(LogLevel.Error));
@@ -255,9 +255,139 @@ public class StreamCacheCleanupTests
             await CreateTablesAsync();
             var cleaner = new StreamCacheCleaner(_logger.Object, new ApplicationContext(new WindsorContainer()));
 
-            await cleaner.CleanUpTablesAsync(Remover, await GetOwnTableNamesAsync(), () => Task.FromResult(new HashSet<Guid> { Guid.NewGuid() }), () => Task.FromResult(false));
+            await cleaner.CleanUpTablesAsync(Remover, await GetOwnTableNamesAsync(), () => Task.FromResult(new HashSet<Guid> { Guid.NewGuid() }), _ => Task.FromResult(true), () => Task.FromResult(false));
 
             Assert.Equal(9, (await GetStreamTablesAsync()).Count);
+        }
+        finally
+        {
+            await Remover.RemoveAllTablesAsync(_streamId);
+        }
+    }
+
+    [Fact]
+    public async Task CleanUpTables_WhenTheRemovalOfTheStreamIsNotConfirmed_KeepsItsTables()
+    {
+        try
+        {
+            await CreateTablesAsync();
+            var cleaner = new StreamCacheCleaner(_logger.Object, new ApplicationContext(new WindsorContainer()));
+            var checkedStreamIds = new List<Guid>();
+
+            await cleaner.CleanUpTablesAsync(
+                Remover,
+                await GetOwnTableNamesAsync(),
+                () => Task.FromResult(new HashSet<Guid> { Guid.NewGuid() }),
+                streamTables =>
+                {
+                    checkedStreamIds.Add(streamTables.StreamId);
+                    return Task.FromResult(false);
+                },
+                () => Task.FromResult(true));
+
+            Assert.Equal(new[] { _streamId }, checkedStreamIds);
+            Assert.Equal(9, (await GetStreamTablesAsync()).Count);
+            Assert.Empty(GetLogged(LogLevel.Error));
+        }
+        finally
+        {
+            await Remover.RemoveAllTablesAsync(_streamId);
+        }
+    }
+
+    [Fact]
+    public async Task CleanUpTables_WhenTheStreamExists_DoesNotCheckItsRemoval()
+    {
+        try
+        {
+            await CreateTablesAsync();
+            var cleaner = new StreamCacheCleaner(_logger.Object, new ApplicationContext(new WindsorContainer()));
+
+            await cleaner.CleanUpTablesAsync(
+                Remover,
+                await GetOwnTableNamesAsync(),
+                () => Task.FromResult(new HashSet<Guid> { _streamId }),
+                _ => throw new InvalidOperationException("The removal of a stream that exists is checked."),
+                () => Task.FromResult(true));
+
+            // the two older archives and their history tables are removed
+            Assert.Equal(5, (await GetStreamTablesAsync()).Count);
+            Assert.Empty(GetLogged(LogLevel.Error));
+        }
+        finally
+        {
+            await Remover.RemoveAllTablesAsync(_streamId);
+        }
+    }
+
+    [Fact]
+    public async Task GetProviderDefinitionId_ReadsTheCurrentTableFirst()
+    {
+        var current = Guid.NewGuid();
+        try
+        {
+            await CreateTableWithProviderDefinitionIdAsync(Table, current);
+            await CreateTableWithProviderDefinitionIdAsync($"{Table}_20250101000000", Guid.NewGuid());
+
+            var streamTables = StreamCacheTables.FromTableNames(await GetOwnTableNamesAsync()).Single();
+
+            Assert.Equal(current, await Remover.GetProviderDefinitionIdAsync(streamTables));
+        }
+        finally
+        {
+            await Remover.RemoveAllTablesAsync(_streamId);
+        }
+    }
+
+    [Fact]
+    public async Task GetProviderDefinitionId_WhenTheCurrentTableIsEmpty_ReadsTheNewestArchive()
+    {
+        var newest = Guid.NewGuid();
+        try
+        {
+            await CreateTableWithProviderDefinitionIdAsync(Table, null);
+            await CreateTableWithProviderDefinitionIdAsync($"{Table}_20250101000000", Guid.NewGuid());
+            await CreateTableWithProviderDefinitionIdAsync($"{Table}_20250102000000", newest);
+
+            var streamTables = StreamCacheTables.FromTableNames(await GetOwnTableNamesAsync()).Single();
+
+            Assert.Equal(newest, await Remover.GetProviderDefinitionIdAsync(streamTables));
+        }
+        finally
+        {
+            await Remover.RemoveAllTablesAsync(_streamId);
+        }
+    }
+
+    [Fact]
+    public async Task GetProviderDefinitionId_WhenOnlyAHistoryTableHasRows_ReadsIt()
+    {
+        var historic = Guid.NewGuid();
+        try
+        {
+            await CreateTableWithProviderDefinitionIdAsync($"{Table}_History_20250101000000", historic);
+            await ExecuteAsync($"CREATE TABLE [{StorageExportEntitiesJobBase.GetExportHistoryTableName(_streamId)}] ([Id] INT)");
+
+            var streamTables = StreamCacheTables.FromTableNames(await GetOwnTableNamesAsync()).Single();
+
+            Assert.Equal(historic, await Remover.GetProviderDefinitionIdAsync(streamTables));
+        }
+        finally
+        {
+            await Remover.RemoveAllTablesAsync(_streamId);
+        }
+    }
+
+    [Fact]
+    public async Task GetProviderDefinitionId_WhenNoTableHasOne_IsNull()
+    {
+        try
+        {
+            await CreateTablesAsync();
+
+            var streamTables = StreamCacheTables.FromTableNames(await GetOwnTableNamesAsync()).Single();
+
+            Assert.Null(await Remover.GetProviderDefinitionIdAsync(streamTables));
         }
         finally
         {
@@ -321,6 +451,18 @@ public class StreamCacheCleanupTests
         await connection.OpenAsync();
         await using var command = new SqlCommand($"SELECT COUNT(*) FROM [{tableName}]", connection);
         return (int)await command.ExecuteScalarAsync();
+    }
+
+    /// <summary>
+    /// A table with the column that the connector writes the export target to, and a row with that value unless it is null.
+    /// </summary>
+    private async Task CreateTableWithProviderDefinitionIdAsync(string tableName, Guid? providerDefinitionId)
+    {
+        await ExecuteAsync($"CREATE TABLE [{tableName}] ([Id] UNIQUEIDENTIFIER NOT NULL PRIMARY KEY, [ProviderDefinitionId] UNIQUEIDENTIFIER NULL)");
+        if (providerDefinitionId.HasValue)
+        {
+            await ExecuteAsync($"INSERT [{tableName}] ([Id], [ProviderDefinitionId]) VALUES (NEWID(), '{providerDefinitionId}')");
+        }
     }
 
     private async Task CreateTablesAsync()

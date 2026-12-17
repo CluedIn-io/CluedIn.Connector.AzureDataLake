@@ -6,6 +6,8 @@ using System.Threading.Tasks;
 
 using CluedIn.Connector.FileStorage.Common.Connector;
 using CluedIn.Core;
+using CluedIn.Core.Data.Relational;
+using CluedIn.Core.Streams;
 
 using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.Logging;
@@ -82,7 +84,12 @@ internal class StreamCacheCleaner
 
             // The tables are read before the streams, so that the stream of a table that has just been created is not seen as removed.
             var tableNames = await remover.GetTableNamesAsync();
-            await CleanUpTablesAsync(remover, tableNames, () => StreamsHelper.GetAllStreamIdsAsync(_applicationContext), () => KeepAliveAsync(lockConnection));
+            await CleanUpTablesAsync(
+                remover,
+                tableNames,
+                () => StreamsHelper.GetAllStreamIdsAsync(_applicationContext),
+                streamTables => IsStreamRemovedAsync(remover, streamTables),
+                () => KeepAliveAsync(lockConnection));
         }
         finally
         {
@@ -94,11 +101,13 @@ internal class StreamCacheCleaner
         }
     }
 
+    /// <param name="isStreamRemovedAsync">Confirms that a stream that is not in the list of streams was removed, before its tables are.</param>
     /// <param name="keepAliveAsync">Called before each stream. Returns false when the lock of the clean up was lost.</param>
     internal async Task CleanUpTablesAsync(
         StreamCacheTableRemover remover,
         IReadOnlyList<string> tableNames,
         Func<Task<HashSet<Guid>>> getStreamIdsAsync,
+        Func<StreamCacheTables, Task<bool>> isStreamRemovedAsync,
         Func<Task<bool>> keepAliveAsync)
     {
         var allStreamTables = StreamCacheTables.FromTableNames(tableNames);
@@ -132,6 +141,11 @@ internal class StreamCacheCleaner
 
             try
             {
+                if (!streamExists && !await isStreamRemovedAsync(streamTables))
+                {
+                    continue;
+                }
+
                 await CleanUpStreamAsync(remover, streamTables, streamExists);
             }
             catch (Exception ex)
@@ -153,6 +167,52 @@ internal class StreamCacheCleaner
             _logger.LogInformation("Stream '{StreamId}' no longer exists. Removing all its stream cache tables.", streamTables.StreamId);
             await remover.RemoveAllTablesAsync(streamTables.StreamId);
         }
+    }
+
+    /// <summary>
+    /// Looks the stream up again, in the organization of the export target that its rows were written for. That organization may have been
+    /// left out of the list of streams.
+    /// </summary>
+    private async Task<bool> IsStreamRemovedAsync(StreamCacheTableRemover remover, StreamCacheTables streamTables)
+    {
+        var streamId = streamTables.StreamId;
+        var tableNames = string.Join(", ", streamTables.TableNames);
+        var providerDefinitionId = await remover.GetProviderDefinitionIdAsync(streamTables);
+        if (providerDefinitionId == null)
+        {
+            _logger.LogWarning(
+                "Stream '{StreamId}' was not found, but its stream cache tables have no row with an export target to confirm that it was removed. Keeping them. Please delete these tables, and their history tables, manually if the stream was removed: {TableNames}.",
+                streamId,
+                tableNames);
+            return false;
+        }
+
+        // the system context reads the export targets of every organization, an organization's context only its own
+        var providerDefinitionStore = _applicationContext.System.Organization.DataStores.GetDataStore<ProviderDefinition>();
+        await using var systemContext = _applicationContext.System.CreateExecutionContext();
+        var providerDefinition = await providerDefinitionStore.GetByIdAsync(systemContext, providerDefinitionId.Value);
+        if (providerDefinition == null)
+        {
+            _logger.LogWarning(
+                "Stream '{StreamId}' was not found, and neither was its export target '{ProviderDefinitionId}', to confirm that it was removed. Keeping its stream cache tables. Please delete these tables, and their history tables, manually if the stream was removed: {TableNames}.",
+                streamId,
+                providerDefinitionId,
+                tableNames);
+            return false;
+        }
+
+        var streamRepository = _applicationContext.Container.Resolve<IStreamRepository>();
+        await using var executionContext = _applicationContext.CreateExecutionContext(providerDefinition.OrganizationId);
+        if (await streamRepository.TryGetStreamEx(executionContext, streamId) != null)
+        {
+            _logger.LogWarning(
+                "Stream '{StreamId}' was not in the list of streams but exists in organization '{OrganizationId}'. Keeping its stream cache tables.",
+                streamId,
+                providerDefinition.OrganizationId);
+            return false;
+        }
+
+        return true;
     }
 
     /// <summary>

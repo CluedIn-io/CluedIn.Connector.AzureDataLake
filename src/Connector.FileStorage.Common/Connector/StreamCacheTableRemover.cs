@@ -70,6 +70,50 @@ internal class StreamCacheTableRemover
         await RunWithLockAsync(streamTables.StreamId, connection => DropOrTruncateCacheTablesAsync(connection, streamTables.StreamId, obsoleteTableNames));
     }
 
+    /// <summary>
+    /// Reads the export target of the stream from a row of its tables: the current table first, then the archives newest first, then
+    /// their history tables.
+    /// </summary>
+    /// <returns>Null when no table has a row with one, as the tables were truncated or only the export history is left.</returns>
+    public async Task<Guid?> GetProviderDefinitionIdAsync(StreamCacheTables streamTables)
+    {
+        var prefix = CacheTableHelper.GetCacheTableName(streamTables.StreamId);
+        var archivedTableNames = streamTables.ArchivedTableNames.ToList();
+        var tableNames = streamTables.TableNames
+            .OrderBy(tableName => tableName == prefix ? -1 : archivedTableNames.Contains(tableName) ? archivedTableNames.IndexOf(tableName) : archivedTableNames.Count)
+            .ToList();
+        var historyTableNames = tableNames.Select(tableName => $"{prefix}_History{tableName[prefix.Length..]}");
+
+        using var suppressScope = new TransactionScope(TransactionScopeOption.Suppress, TransactionScopeAsyncFlowOption.Enabled);
+        await using var connection = new SqlConnection(_connectionString);
+        await connection.OpenAsync();
+        foreach (var tableName in tableNames.Concat(historyTableNames))
+        {
+            var table = QuoteTableName(tableName);
+
+            // the export history table has no such column, and a history table may not exist. A missing column fails the whole batch
+            // when it is compiled, whatever the IF, so the query is run on its own.
+            var select = $"SELECT TOP 1 [ProviderDefinitionId] FROM {table} WHERE [ProviderDefinitionId] IS NOT NULL";
+            var sql = $"IF COL_LENGTH(N'{table.Replace("'", "''")}', N'ProviderDefinitionId') IS NOT NULL EXEC (N'{select.Replace("'", "''")}');";
+            await using var command = new SqlCommand(sql, connection)
+            {
+                CommandType = CommandType.Text
+            };
+            var value = await command.ExecuteScalarAsync();
+            if (value is Guid providerDefinitionId)
+            {
+                return providerDefinitionId;
+            }
+
+            if (value is string text && Guid.TryParse(text, out providerDefinitionId))
+            {
+                return providerDefinitionId;
+            }
+        }
+
+        return null;
+    }
+
     private async Task RunWithLockAsync(Guid streamId, Func<SqlConnection, Task> action)
     {
         // the tables are removed in transactions of their own, not in one that the caller may have
