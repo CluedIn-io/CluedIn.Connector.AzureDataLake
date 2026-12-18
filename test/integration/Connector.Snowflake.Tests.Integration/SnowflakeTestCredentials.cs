@@ -1,5 +1,4 @@
 using System;
-using System.Text;
 
 using CluedIn.Connector.Snowflake.Connector.Snowpipe;
 
@@ -43,7 +42,7 @@ internal static class SnowflakeTestCredentials
         return new SnowflakeConnectionSettings(
             GetRequired("SNOWFLAKE_ACCOUNT"),
             GetRequired("SNOWFLAKE_USER"),
-            GetPrivateKeyPem(),
+            SnowflakeConnectionSettings.DecodePrivateKeyPem(GetRequired("SNOWFLAKE_PRIVATE_KEY")),
             Environment.GetEnvironmentVariable("SNOWFLAKE_PRIVATE_KEY_PASSPHRASE"),
             GetRequired("SNOWFLAKE_DATABASE"),
             GetRequired("SNOWFLAKE_SCHEMA"),
@@ -60,19 +59,5 @@ internal static class SnowflakeTestCredentials
         }
 
         throw new InvalidOperationException($"Environment variable '{environmentVariableName}' is required for Snowflake integration tests.");
-    }
-
-    // Accepts either a raw PEM (with real newlines), a PEM with literal "\n" escapes (a
-    // common way to pass multi-line secrets through single-line env vars/CI variable
-    // groups), or a base64-encoded PEM.
-    private static string GetPrivateKeyPem()
-    {
-        var raw = GetRequired("SNOWFLAKE_PRIVATE_KEY");
-        if (raw.Contains("BEGIN", StringComparison.OrdinalIgnoreCase))
-        {
-            return raw.Replace("\\n", "\n");
-        }
-
-        return Encoding.UTF8.GetString(Convert.FromBase64String(raw));
     }
 }
