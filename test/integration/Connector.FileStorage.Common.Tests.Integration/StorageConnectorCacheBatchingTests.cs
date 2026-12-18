@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Net;
+using System.Net.Sockets;
 using System.Threading.Tasks;
 
 using CluedIn.Core.Connectors;
@@ -243,6 +245,53 @@ public class StorageConnectorCacheBatchingTests
         Assert.Equal("changed", (string)rows.Single(row => (Guid)row["Id"] == recreated)["Name"]);
     }
 
+    [Fact]
+    public async Task StoreData_WithBatching_WhenTheValuesOfSomeEntitiesCannotBePrepared_TheOthersAreStillWrittenSetBased()
+    {
+        // waits for the entities to come together, so that the failing entities are in the batch of the others
+        await using var harness = CacheWriteHarness.Create(batching: true, softDelete: true, batchTimeoutMilliseconds: 100);
+        await StoreAllAsync(harness, Enumerable.Range(0, 5).Select(_ => CacheWriteHarness.CreateEntity(Guid.NewGuid())));
+
+        // a value that refers to itself cannot be serialized for the cache table
+        var selfReferencing = new List<object>();
+        selfReferencing.Add(selfReferencing);
+        var entities = Enumerable.Range(0, 20).Select(_ => CacheWriteHarness.CreateEntity(Guid.NewGuid())).ToList();
+        entities.Insert(5, CacheWriteHarness.CreateEntity(Guid.NewGuid(), extraColumn: "extra.loop", extraValue: selfReferencing));
+        entities.Insert(15, CacheWriteHarness.CreateEntity(Guid.NewGuid(), extraColumn: "extra.loop", extraValue: selfReferencing));
+        var results = await StoreAllAsync(harness, entities);
+
+        Assert.Equal(20, results.Count(result => result.State == SaveResultState.Success));
+        Assert.Equal(SaveResultState.ReQueue, results[5].State);
+        Assert.Equal(SaveResultState.ReQueue, results[15].State);
+        Assert.Equal(25, await harness.CountRowsAsync());
+        Assert.DoesNotContain(harness.Logger.Entries, entry => entry.Message.StartsWith("Failed to write a batch"));
+    }
+
+    [Fact]
+    public async Task StoreData_WithBatching_WhenTheConnectionStringChangesWithinABatch_WritesEachToItsOwnDatabase()
+    {
+        // waits for the entities to come together, so that the stores of both connection strings are in one batch
+        await using var harness = CacheWriteHarness.Create(batching: true, softDelete: true, batchTimeoutMilliseconds: 200);
+        await StoreAllAsync(harness, [CacheWriteHarness.CreateEntity(Guid.NewGuid())]);
+
+        // the stores of the second connection string, which no SQL Server listens on, are started after those of the first,
+        // so the first request of the batch has the connection string that works
+        var stores = Enumerable.Range(0, 5).Select(_ => harness.StoreAsync(CacheWriteHarness.CreateEntity(Guid.NewGuid()))).ToList();
+        harness.SetStoreConnectionString(new SqlConnectionStringBuilder(harness.ConnectionString)
+        {
+            DataSource = $"127.0.0.1,{GetFreePort()}",
+            Pooling = false,
+            ConnectRetryCount = 0,
+            ConnectTimeout = 2,
+        }.ConnectionString);
+        stores.AddRange(Enumerable.Range(0, 5).Select(_ => harness.StoreAsync(CacheWriteHarness.CreateEntity(Guid.NewGuid()))));
+        var results = await Task.WhenAll(stores);
+
+        Assert.All(results.Take(5), result => Assert.Equal(SaveResultState.Success, result.State));
+        Assert.All(results.Skip(5), result => Assert.Equal(SaveResultState.ReQueue, result.State));
+        Assert.Equal(6, await harness.CountRowsAsync());
+    }
+
     private static async Task RunScenarioAsync(CacheWriteHarness harness, List<Guid> ids)
     {
         // adds (the first wave creates the table)
@@ -290,6 +339,20 @@ public class StorageConnectorCacheBatchingTests
                     Equals(expectedValue, actual[i][column]),
                     $"Row {expected[i]["Id"]}, column {column}: expected '{expectedValue}' ({expectedValue?.GetType().Name}) but was '{actual[i][column]}' ({actual[i][column]?.GetType().Name})");
             }
+        }
+    }
+
+    private static int GetFreePort()
+    {
+        var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        try
+        {
+            return ((IPEndPoint)listener.LocalEndpoint).Port;
+        }
+        finally
+        {
+            listener.Stop();
         }
     }
 

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Data;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Threading.Tasks;
 
@@ -44,10 +45,19 @@ internal sealed class CacheWriteHarness : IAsyncDisposable
     private readonly TestStorageConnector _connector;
     private readonly StreamModel _streamModel;
     private readonly bool _isConnectionStringOverridden;
+    private readonly StrongBox<string> _storeConnectionString;
 
-    private CacheWriteHarness(TestStorageConnector connector, StreamModel streamModel, CapturingLogger logger, string connectionString, bool softDelete, bool isConnectionStringOverridden)
+    private CacheWriteHarness(
+        TestStorageConnector connector,
+        StreamModel streamModel,
+        CapturingLogger logger,
+        string connectionString,
+        bool softDelete,
+        bool isConnectionStringOverridden,
+        StrongBox<string> storeConnectionString)
     {
         _isConnectionStringOverridden = isConnectionStringOverridden;
+        _storeConnectionString = storeConnectionString;
         _connector = connector;
         _streamModel = streamModel;
         Logger = logger;
@@ -122,11 +132,12 @@ internal sealed class CacheWriteHarness : IAsyncDisposable
         constants.Setup(x => x.StoreRetryDelayKeyName).Returns("StoreRetryDelay");
         constants.Setup(x => x.StoreRetryDelayDefaultValue).Returns(storeRetryDelayMilliseconds);
 
-        var configuration = new TestStorageConfiguration(connectionString, softDelete);
+        // The configuration is created for every store, as the connector reads it for every one
+        var storeConnectionString = new StrongBox<string>(connectionString);
         var storageFactory = new Mock<IStorageFactory>();
         storageFactory
             .Setup(x => x.CreateStorageConfiguration(It.IsAny<ExecutionContext>(), It.IsAny<IReadOnlyStreamModel>()))
-            .ReturnsAsync(configuration);
+            .ReturnsAsync(() => new TestStorageConfiguration(storeConnectionString.Value, softDelete));
 
         var logger = new CapturingLogger();
         var connector = new TestStorageConnector(logger, applicationContext, constants.Object, storageFactory.Object, timeProvider.Object, collectBatchSizeStats);
@@ -143,10 +154,16 @@ internal sealed class CacheWriteHarness : IAsyncDisposable
             OrganizationId = Guid.NewGuid(),
         };
 
-        return new CacheWriteHarness(connector, streamModel, logger, connectionString, softDelete, isConnectionStringOverridden);
+        return new CacheWriteHarness(connector, streamModel, logger, connectionString, softDelete, isConnectionStringOverridden, storeConnectionString);
     }
 
     public Task<SaveResult> StoreAsync(ConnectorEntityData entity) => _connector.StoreData(null, _streamModel, entity);
+
+    /// <summary>
+    /// The stream cache connection string of the stores started from now on, like a change of the stream's configuration.
+    /// The configuration is read before the first await of a store, so a store started before this keeps the previous one.
+    /// </summary>
+    public void SetStoreConnectionString(string connectionString) => _storeConnectionString.Value = connectionString;
 
     /// <summary>The batches processed so far: the number at index n - 1 is how many had n entities. Empty without batching.</summary>
     public IReadOnlyList<int> GetBatchSizeHistogram() => _connector.BatchSizeHistogram();
@@ -162,7 +179,8 @@ internal sealed class CacheWriteHarness : IAsyncDisposable
         int age = 30,
         DateTime? dateTime = null,
         decimal number = 12.5m,
-        string extraColumn = null)
+        string extraColumn = null,
+        object extraValue = null)
     {
         var date = dateTime ?? new DateTime(2020, 1, 2, 3, 4, 5, DateTimeKind.Utc);
         return new ConnectorEntityData(
@@ -183,7 +201,7 @@ internal sealed class CacheWriteHarness : IAsyncDisposable
                 new ConnectorPropertyData("user.number", number,
                     new VocabularyKeyConnectorPropertyDataType(new VocabularyKey("user.number", dataType: VocabularyKeyDataType.Number) { Storage = VocabularyKeyStorage.Typed })),
                 new ConnectorPropertyData("Name", name, new EntityPropertyConnectorPropertyDataType(typeof(string))),
-                .. (extraColumn is null ? Array.Empty<ConnectorPropertyData>() : new[] { new ConnectorPropertyData(extraColumn, "value", new EntityPropertyConnectorPropertyDataType(typeof(string))) }),
+                .. (extraColumn is null ? Array.Empty<ConnectorPropertyData>() : new[] { new ConnectorPropertyData(extraColumn, extraValue ?? "value", new EntityPropertyConnectorPropertyDataType(typeof(string))) }),
             ],
             [EntityCode.FromKey($"/Person#Acceptance:{entityId}")],
             [],

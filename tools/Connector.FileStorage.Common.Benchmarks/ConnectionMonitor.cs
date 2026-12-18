@@ -112,7 +112,7 @@ internal sealed class ConnectionMonitor : IAsyncDisposable
 
     public async Task<ConnectionUsage> StopAsync()
     {
-        await _stop.CancelAsync();
+        _stop.Cancel();
         await _sampling;
 
         var peak = Math.Max(_peakConnections, await ReadConnectionsAsync());
@@ -123,7 +123,7 @@ internal sealed class ConnectionMonitor : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
-        await _stop.CancelAsync();
+        _stop.Cancel();
         await _connection.DisposeAsync();
         _stop.Dispose();
     }

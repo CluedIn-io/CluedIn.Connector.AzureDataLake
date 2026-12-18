@@ -128,10 +128,21 @@ public abstract partial class StorageConnectorBase
         // The batcher's own tasks never run inside a caller's transaction, and the writes below manage theirs.
         using var suppressAmbientTransaction = new TransactionScope(TransactionScopeOption.Suppress, TransactionScopeAsyncFlowOption.Enabled);
 
-        // A batcher belongs to one stream, and a stream's cache connection string and table are the same for every one of its
-        // requests (the connection string comes from the stream's configuration and is never different between requests),
-        // so the first request speaks for the whole batch and the requests are not grouped by connection.
-        return await WriteCacheTableRequests(requests, requests[0].ConnectionString, requests[0].TableName);
+        // A batcher belongs to one stream, but the configuration is read again for every request, so a change of the stream's
+        // cache connection string while requests are queued puts requests for two databases in one batch. Each is written to
+        // its own, in the order of the batch.
+        var results = new Dictionary<CacheWriteRequest, OperationResult<CacheBatchWriteResult>>(requests.Count);
+        foreach (var group in requests.GroupBy(request => (request.ConnectionString, request.TableName)))
+        {
+            var groupRequests = group.ToList();
+            var groupResults = await WriteCacheTableRequests(groupRequests, group.Key.ConnectionString, group.Key.TableName);
+            for (var i = 0; i < groupRequests.Count; i++)
+            {
+                results[groupRequests[i]] = groupResults[i];
+            }
+        }
+
+        return requests.Select(request => results[request]).ToList();
     }
 
     private async Task<IList<OperationResult<CacheBatchWriteResult>>> WriteCacheTableRequests(
@@ -161,9 +172,10 @@ public abstract partial class StorageConnectorBase
             }
         }
 
+        // An entity whose values cannot be prepared is written with the single entity path, which reports its error for it alone
         var writeOneByOne = new List<CacheWriteRequest>();
         var setBasedGroups = new List<SetBasedWriteGroup>();
-        foreach (var group in GroupForSetBasedWrite(firstOccurrences))
+        foreach (var group in GroupForSetBasedWrite(firstOccurrences, writeOneByOne))
         {
             if (group.Requests.Count < MinimumEntitiesForSetBasedWrite)
             {
@@ -237,7 +249,8 @@ public abstract partial class StorageConnectorBase
     /// the single entity path would send them as (a column of the stage has one type, and the server converts it into the
     /// cache table's column like it does a parameter of that type).
     /// </summary>
-    private static IEnumerable<SetBasedWriteGroup> GroupForSetBasedWrite(List<CacheWriteRequest> requests)
+    /// <param name="notPrepared">Gets the requests whose values could not be prepared.</param>
+    private static IEnumerable<SetBasedWriteGroup> GroupForSetBasedWrite(List<CacheWriteRequest> requests, List<CacheWriteRequest> notPrepared)
     {
         var groups = new Dictionary<(CacheWriteKind Kind, bool IsChanged, string Signature), SetBasedWriteGroup>();
         foreach (var request in requests)
@@ -252,10 +265,20 @@ public abstract partial class StorageConnectorBase
                 : [StorageConfigurationConstants.ChangeTypeKey, StorageConfigurationConstants.TimestampKey, StorageConfigurationConstants.EpochKey];
 
             // The values of the stage columns after the id, as the single entity path would send them
-            var stageValues = columns.Select(column => GetStageValue(item, kind, column)).ToArray();
-            var columnTypes = columns
-                .Select((column, index) => CacheTableParameterHelper.GetSqlDbType(stageValues[index], GetStageColumnType(item, kind, column)))
-                .ToList();
+            object[] stageValues;
+            List<SqlDbType> columnTypes;
+            try
+            {
+                stageValues = columns.Select(column => GetStageValue(item, kind, column)).ToArray();
+                columnTypes = columns
+                    .Select((column, index) => CacheTableParameterHelper.GetSqlDbType(stageValues[index], GetStageColumnType(item, kind, column)))
+                    .ToList();
+            }
+            catch (Exception)
+            {
+                notPrepared.Add(request);
+                continue;
+            }
 
             var key = (kind, isChanged, string.Join('\u001f', columns.Zip(columnTypes, (column, type) => $"{column}:{type}")));
             if (!groups.TryGetValue(key, out var group))
