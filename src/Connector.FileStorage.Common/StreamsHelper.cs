@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 
@@ -33,5 +34,25 @@ internal class StreamsHelper
                 }
             }
         }
+    }
+
+    /// <summary>
+    /// Gets the ids of the streams of all the organizations.
+    /// </summary>
+    public static async Task<HashSet<Guid>> GetAllStreamIdsAsync(ApplicationContext applicationContext)
+    {
+        var streamIds = new HashSet<Guid>();
+        var streamRepository = applicationContext.Container.Resolve<IStreamRepository>();
+        var orgDataStore = applicationContext.System.Organization.DataStores.GetDataStore<OrganizationProfile>();
+        await using var systemContext = applicationContext.System.CreateExecutionContext();
+        var organizationProfiles = await orgDataStore.SelectAsync(systemContext, _ => true);
+        foreach (var organizationProfile in organizationProfiles)
+        {
+            await using var executionContext = applicationContext.CreateExecutionContext(organizationProfile.Id);
+            var streams = await streamRepository.GetAllStreamsEx(executionContext);
+            streamIds.UnionWith(streams.Select(stream => stream.Id));
+        }
+
+        return streamIds;
     }
 }

@@ -12,6 +12,11 @@ internal static partial class StreamRepositoryExtensions
 {
     internal static partial Task<StreamModel> GetStreamEx(this IStreamRepository streamRepository, ExecutionContext executionContext, Guid streamId);
 
+    /// <summary>
+    /// Gets the stream, or null when it does not exist.
+    /// </summary>
+    internal static partial Task<StreamModel> TryGetStreamEx(this IStreamRepository streamRepository, ExecutionContext executionContext, Guid streamId);
+
     internal static partial Task<IEnumerable<StreamModel>> GetAllStreamsEx(this IStreamRepository streamRepository, ExecutionContext executionContext);
 
     internal static partial Task<int> GetOrganizationStreamsCountEx(this IStreamRepository streamRepository, ExecutionContext executionContext, Guid providerDefinitionId);
