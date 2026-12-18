@@ -26,17 +26,27 @@ internal sealed class OneLakeDirectoryCleanup
         _output = output;
     }
 
-    /// <param name="directory">The directory in the workspace, like MyLakehouse.Lakehouse/Tables. It is not deleted itself.</param>
+    /// <param name="item">The item in the workspace, like MyLakehouse.Lakehouse.</param>
+    /// <param name="itemDirectory">The directory in the item, like Tables. It is not deleted itself.</param>
     /// <returns>How many items could not be deleted.</returns>
-    public async Task<int> RunAsync(string directory, bool dryRun, CancellationToken cancellationToken = default)
+    public async Task<int> RunAsync(string item, string itemDirectory, bool dryRun, CancellationToken cancellationToken = default)
     {
+        // A directory that is not there has nothing to delete, but an item or a workspace that is not there is a wrong variable, which
+        // would otherwise clean nothing every night without a failure
+        if (!await _store.ExistsAsync(item, cancellationToken))
+        {
+            throw new InvalidOperationException($"'{item}' was not found in workspace '{_store.WorkspaceName}'.");
+        }
+
+        var directory = $"{item}/{itemDirectory}";
         var children = new List<OneLakePath>();
         await foreach (var child in _store.GetChildPathsAsync(directory, cancellationToken))
         {
-            // What is deleted is under the directory, and nothing else
-            if (!child.Path.StartsWith($"{directory}/", StringComparison.Ordinal) || child.Path.Length == directory.Length + 1)
+            // What is deleted is directly under the directory, and nothing else
+            var name = child.Path.StartsWith($"{directory}/", StringComparison.Ordinal) ? child.Path[(directory.Length + 1)..] : string.Empty;
+            if (name.Length == 0 || name.Contains('/'))
             {
-                throw new InvalidOperationException($"Refusing to delete '{child.Path}', it is not under '{directory}'.");
+                throw new InvalidOperationException($"Refusing to delete '{child.Path}', it is not directly under '{directory}'.");
             }
 
             children.Add(child);
@@ -79,6 +89,11 @@ internal interface IDirectoryStore
     string WorkspaceName { get; }
 
     /// <summary>
+    /// Whether the path, like an item, is in the workspace. False when the workspace is not there either.
+    /// </summary>
+    Task<bool> ExistsAsync(string path, CancellationToken cancellationToken);
+
+    /// <summary>
     /// The paths directly under the directory (with the directory in them), or none when the directory is not there.
     /// </summary>
     IAsyncEnumerable<OneLakePath> GetChildPathsAsync(string directory, CancellationToken cancellationToken);
@@ -102,6 +117,21 @@ internal sealed class DataLakeDirectoryStore : IDirectoryStore
     }
 
     public string WorkspaceName => _workspace.Name;
+
+    // OneLake refuses to get the properties of an item (OperationNotAllowedOnThePath), but lists what is in it
+    public async Task<bool> ExistsAsync(string path, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await using var paths = _workspace.GetPathsAsync(path, recursive: false, cancellationToken: cancellationToken).GetAsyncEnumerator(cancellationToken);
+            await paths.MoveNextAsync();
+            return true;
+        }
+        catch (RequestFailedException ex) when (ex.Status == 404)
+        {
+            return false;
+        }
+    }
 
     public async IAsyncEnumerable<OneLakePath> GetChildPathsAsync(
         string directory,

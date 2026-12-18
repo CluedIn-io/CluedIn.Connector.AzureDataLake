@@ -18,7 +18,7 @@ internal sealed class SnowflakeCleanup
     internal const string TestObjectPrefix = "XUNIT_";
 
     // A listing returns up to 10,000 objects, so list again until none are left
-    private const int MaximumPasses = 20;
+    internal const int MaximumPasses = 20;
 
     private readonly ISnowflakeApiClient _client;
     private readonly TextWriter _output;
@@ -73,6 +73,7 @@ internal sealed class SnowflakeCleanup
         var failures = 0;
         var deleted = 0;
         var attempted = new HashSet<string>(StringComparer.Ordinal);
+        var complete = false;
 
         for (var pass = 1; pass <= MaximumPasses; pass++)
         {
@@ -84,6 +85,7 @@ internal sealed class SnowflakeCleanup
             _output.WriteLine($"Pass {pass}: {pending.Count} {objectType}(s) start with '{TestObjectPrefix}' in {database}.{schema}.");
             if (pending.Count == 0)
             {
+                complete = true;
                 break;
             }
 
@@ -94,6 +96,7 @@ internal sealed class SnowflakeCleanup
                     _output.WriteLine($"  would drop {objectType} {name}");
                 }
 
+                complete = true;
                 break;
             }
 
@@ -114,6 +117,14 @@ internal sealed class SnowflakeCleanup
         }
 
         _output.WriteLine($"Dropped {deleted} {objectType}(s).");
+
+        // The next run drops the others, but this one did not finish
+        if (!complete)
+        {
+            _output.WriteLine($"  {objectType}s that start with '{TestObjectPrefix}' are still left after {MaximumPasses} passes.");
+            failures++;
+        }
+
         return failures;
     }
 }

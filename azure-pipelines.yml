@@ -88,6 +88,8 @@ lockBehavior: sequential
 # multi-version support (crawler.build.yml has none).
 jobs:
   # A scheduled run (and a run that asks for the cleanup) only cleans up: it does not build or test. Every other run builds and tests.
+  # The schedule is not known here (Build.CronSchedule.DisplayName is only set at runtime), so another schedule would need its own
+  # condition here too.
   - ${{ if or(eq(variables['Build.Reason'], 'Schedule'), eq(parameters.runCleanup, true)) }}:
     - template: build/cleanup.jobs.yml
       parameters:

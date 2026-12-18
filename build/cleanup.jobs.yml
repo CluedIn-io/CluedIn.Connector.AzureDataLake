@@ -28,7 +28,7 @@ jobs:
       vmImage: 'ubuntu-22.04'
     variables:
       # True or False. A variable is an environment variable of every step: the tool only lists what it would delete when it is
-      # True.
+      # True, even with --delete.
       - name: CLEANUP_DRY_RUN
         value: ${{ parameters.dryRun }}
     steps:
@@ -43,9 +43,9 @@ jobs:
       - task: NuGetAuthenticate@1
         displayName: Authenticate the package feeds
 
-      # The optional variables (the Snowflake role and passphrase, the workspace of the mirrored database) are taken as not set
-      # when they are not defined, as the tool is given $(NAME) then.
-      - script: dotnet run --project tools/Connector.IntegrationTest.Cleanup/Connector.IntegrationTest.Cleanup.csproj --configuration Release
+      # The optional variables (the Snowflake role and passphrase) are taken as not set when they are not defined, as the tool is
+      # given $(NAME) then.
+      - script: dotnet run --project tools/Connector.IntegrationTest.Cleanup/Connector.IntegrationTest.Cleanup.csproj --configuration Release -- --delete
         displayName: Clean up the storage account, the OneLake items and the Snowflake schema
         env:
           ADL2_ACCOUNTNAME: $(ADL2_ACCOUNTNAME)

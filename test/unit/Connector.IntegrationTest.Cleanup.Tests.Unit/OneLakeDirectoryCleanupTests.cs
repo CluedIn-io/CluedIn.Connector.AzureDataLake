@@ -11,7 +11,8 @@ namespace CluedIn.Connector.IntegrationTest.Cleanup.Tests.Unit;
 
 public class OneLakeDirectoryCleanupTests
 {
-    private const string Directory = "TestLakehouse.Lakehouse/Tables";
+    private const string Item = "TestLakehouse.Lakehouse";
+    private const string Directory = $"{Item}/Tables";
 
     [Fact]
     public async Task RunAsync_DeletesEverythingUnderTheDirectory()
@@ -21,7 +22,7 @@ public class OneLakeDirectoryCleanupTests
             new OneLakePath($"{Directory}/pipeline_load_history", true),
             new OneLakePath($"{Directory}/a_file.json", false));
 
-        var failures = await new OneLakeDirectoryCleanup(store, new StringWriter()).RunAsync(Directory, dryRun: false);
+        var failures = await new OneLakeDirectoryCleanup(store, new StringWriter()).RunAsync(Item, "Tables", dryRun: false);
 
         Assert.Equal(0, failures);
         Assert.Equal(Directory, store.ListedDirectory);
@@ -34,7 +35,7 @@ public class OneLakeDirectoryCleanupTests
         var store = new FakeDirectoryStore(new OneLakePath($"{Directory}/xunit_table", true));
         var output = new StringWriter();
 
-        var failures = await new OneLakeDirectoryCleanup(store, output).RunAsync(Directory, dryRun: true);
+        var failures = await new OneLakeDirectoryCleanup(store, output).RunAsync(Item, "Tables", dryRun: true);
 
         Assert.Equal(0, failures);
         Assert.Empty(store.Deleted);
@@ -47,12 +48,27 @@ public class OneLakeDirectoryCleanupTests
     [InlineData("TestLakehouse.Lakehouse/TablesX/x")]
     [InlineData("TestLakehouse.Lakehouse/Tables/")]
     [InlineData("TestLakehouse.Lakehouse")]
-    public async Task RunAsync_WhenAPathIsNotUnderTheDirectory_DeletesNothing(string path)
+    [InlineData("TestLakehouse.Lakehouse/Tables/myShortcut/part-0.parquet")]
+    public async Task RunAsync_WhenAPathIsNotDirectlyUnderTheDirectory_DeletesNothing(string path)
     {
         var store = new FakeDirectoryStore(new OneLakePath($"{Directory}/xunit_table", true), new OneLakePath(path, true));
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() => new OneLakeDirectoryCleanup(store, new StringWriter()).RunAsync(Directory, dryRun: false));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => new OneLakeDirectoryCleanup(store, new StringWriter()).RunAsync(Item, "Tables", dryRun: false));
 
+        Assert.Empty(store.Deleted);
+    }
+
+    [Fact]
+    public async Task RunAsync_WhenTheItemIsNotFound_FailsWithoutListing()
+    {
+        var store = new FakeDirectoryStore(new OneLakePath($"{Directory}/xunit_table", true)) { ItemExists = false };
+
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => new OneLakeDirectoryCleanup(store, new StringWriter()).RunAsync(Item, "Tables", dryRun: false));
+
+        Assert.Equal($"'{Item}' was not found in workspace 'Integration-Test'.", exception.Message);
+        Assert.Equal(Item, store.CheckedPath);
+        Assert.Null(store.ListedDirectory);
         Assert.Empty(store.Deleted);
     }
 
@@ -63,7 +79,7 @@ public class OneLakeDirectoryCleanupTests
         var store = new FakeDirectoryStore(new OneLakePath($"{Directory}/a", true), locked, new OneLakePath($"{Directory}/b", false)) { FailOn = locked };
         var output = new StringWriter();
 
-        var failures = await new OneLakeDirectoryCleanup(store, output).RunAsync(Directory, dryRun: false);
+        var failures = await new OneLakeDirectoryCleanup(store, output).RunAsync(Item, "Tables", dryRun: false);
 
         Assert.Equal(1, failures);
         Assert.Equal(new[] { new OneLakePath($"{Directory}/a", true), new OneLakePath($"{Directory}/b", false) }, store.Deleted);
@@ -85,7 +101,17 @@ public class OneLakeDirectoryCleanupTests
 
         public OneLakePath? FailOn { get; init; }
 
+        public bool ItemExists { get; init; } = true;
+
+        public string CheckedPath { get; private set; }
+
         public List<OneLakePath> Deleted { get; } = new();
+
+        public Task<bool> ExistsAsync(string path, CancellationToken cancellationToken)
+        {
+            CheckedPath = path;
+            return Task.FromResult(ItemExists);
+        }
 
         public async IAsyncEnumerable<OneLakePath> GetChildPathsAsync(string directory, [EnumeratorCancellation] CancellationToken cancellationToken)
         {

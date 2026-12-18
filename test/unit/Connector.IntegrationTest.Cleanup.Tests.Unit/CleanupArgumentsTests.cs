@@ -9,12 +9,12 @@ public class CleanupArgumentsTests
     private static readonly string[] _knownTargets = ["storage", "lakehouse-tables", "snowflake"];
 
     [Fact]
-    public void Parse_WithoutArguments_CleansEveryTargetForReal()
+    public void Parse_WithoutArguments_OnlyListsEveryTarget()
     {
         var arguments = CleanupArguments.Parse([], _knownTargets);
 
         Assert.Equal(_knownTargets, arguments.Targets);
-        Assert.False(arguments.DryRun);
+        Assert.False(arguments.Delete);
         Assert.Null(arguments.SettingsPath);
     }
 
@@ -27,11 +27,11 @@ public class CleanupArgumentsTests
     }
 
     [Fact]
-    public void Parse_ReadsTheDryRunAndTheSettings()
+    public void Parse_ReadsTheDeleteAndTheSettings()
     {
-        var arguments = CleanupArguments.Parse(["--settings", "dev.runsettings", "--dry-run"], _knownTargets);
+        var arguments = CleanupArguments.Parse(["--settings", "dev.runsettings", "--delete"], _knownTargets);
 
-        Assert.True(arguments.DryRun);
+        Assert.True(arguments.Delete);
         Assert.Equal("dev.runsettings", arguments.SettingsPath);
     }
 
@@ -40,6 +40,7 @@ public class CleanupArgumentsTests
     [InlineData("--target")]
     [InlineData("--settings")]
     [InlineData("--unknown")]
+    [InlineData("--dry-run")]
     public void Parse_WithAnArgumentThatIsNotValid_Throws(params string[] args)
     {
         Assert.Throws<ArgumentException>(() => CleanupArguments.Parse(args, _knownTargets));

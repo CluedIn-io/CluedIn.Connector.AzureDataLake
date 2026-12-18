@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Text;
 using System.Threading.Tasks;
 
 using Azure.Identity;
@@ -20,41 +19,41 @@ namespace CluedIn.Connector.IntegrationTest.Cleanup;
 /// <item>lakehouse-tables and lakehouse-files: everything under Tables and under Files of the lakehouse ONELAKE_ITEMNAME of the
 /// workspace ONELAKE_WORKSPACENAME (ONELAKE_TENANTID, ONELAKE_CLIENTID, ONELAKE_CLIENTSECRET).</item>
 /// <item>mirrored-database-tables: the tables of the mirrored database FABRICOPENMIRRORING_MIRROREDDATABASENAME, by deleting everything
-/// in its landing zone (Files/LandingZone), of the
-/// workspace FABRICOPENMIRRORING_WORKSPACENAME, or ONELAKE_WORKSPACENAME when it is not set (FABRICOPENMIRRORING_TENANTID,
+/// in its landing zone (Files/LandingZone), of the workspace FABRICOPENMIRRORING_WORKSPACENAME (FABRICOPENMIRRORING_TENANTID,
 /// FABRICOPENMIRRORING_CLIENTID, FABRICOPENMIRRORING_CLIENTSECRET).</item>
 /// <item>snowflake: the XUNIT_ pipes and tables of the Snowflake schema (SNOWFLAKE_...).</item>
 /// </list>
 /// The variables are the EnvironmentVariables of the .runsettings file given with --settings &lt;path&gt; (devonly.runsettings at the
 /// root of the repository without it, when there is one), and the environment variables for those it does not set.
-/// --target &lt;name&gt; (more than once) only cleans those, and all of them are cleaned without it. --dry-run (or
-/// CLEANUP_DRY_RUN=true) only lists what would be deleted. Every target is cleaned when an earlier one failed, and the exit code is 1
-/// when one did.
+/// --target &lt;name&gt; (more than once) only cleans those, and all of them are cleaned without it. Only what would be deleted is
+/// listed, unless --delete is given and CLEANUP_DRY_RUN is not true. Every target is cleaned when an earlier one failed, and the exit
+/// code is 1 when one did.
 /// </summary>
 internal static class Program
 {
     internal const string OneLakeEndpoint = "https://onelake.dfs.fabric.microsoft.com";
 
-    private static readonly IReadOnlyDictionary<string, Func<CleanupVariables, bool, TextWriter, Task<int>>> _targets =
-        new Dictionary<string, Func<CleanupVariables, bool, TextWriter, Task<int>>>(StringComparer.OrdinalIgnoreCase)
-        {
-            ["storage"] = CleanStorageAsync,
-            ["lakehouse-tables"] = (variables, dryRun, output) => CleanLakehouseAsync(variables, "Tables", dryRun, output),
-            ["lakehouse-files"] = (variables, dryRun, output) => CleanLakehouseAsync(variables, "Files", dryRun, output),
-            ["mirrored-database-tables"] = CleanMirroredDatabaseAsync,
-            ["snowflake"] = CleanSnowflakeAsync,
-        };
+    // In the order they are cleaned in
+    private static readonly IReadOnlyList<(string Name, Func<CleanupVariables, bool, TextWriter, Task<int>> CleanAsync)> _targets =
+    [
+        ("storage", CleanStorageAsync),
+        ("lakehouse-tables", (variables, dryRun, output) => CleanLakehouseAsync(variables, "Tables", dryRun, output)),
+        ("lakehouse-files", (variables, dryRun, output) => CleanLakehouseAsync(variables, "Files", dryRun, output)),
+        ("mirrored-database-tables", CleanMirroredDatabaseAsync),
+        ("snowflake", CleanSnowflakeAsync),
+    ];
 
-    // The order the targets are cleaned in
-    private static readonly IReadOnlyList<string> _targetNames = ["storage", "lakehouse-tables", "lakehouse-files", "mirrored-database-tables", "snowflake"];
+    // Both lakehouse targets use the same one
+    private static DataLakeDirectoryStore _lakehouseStore;
 
     public static async Task<int> Main(string[] args)
     {
         CleanupArguments arguments;
         CleanupVariables variables;
+        bool dryRun;
         try
         {
-            arguments = CleanupArguments.Parse(args, _targetNames);
+            arguments = CleanupArguments.Parse(args, _targets.Select(target => target.Name).ToList());
             var settingsPath = arguments.SettingsPath
                 ?? CleanupVariables.FindDefaultRunSettings(Environment.CurrentDirectory, AppContext.BaseDirectory);
             var settings = new Dictionary<string, string>();
@@ -65,14 +64,18 @@ internal static class Program
             }
 
             variables = new CleanupVariables(settings, Environment.GetEnvironmentVariable);
+            dryRun = !arguments.Delete || variables.GetOptionalBoolean("CLEANUP_DRY_RUN") == true;
         }
-        catch (Exception ex) when (ex is ArgumentException or IOException or System.Xml.XmlException)
+        catch (Exception ex) when (ex is ArgumentException or IOException or UnauthorizedAccessException or System.Xml.XmlException)
         {
             Console.Error.WriteLine(ex.Message);
             return 2;
         }
 
-        var dryRun = arguments.DryRun || string.Equals(variables.GetOptional("CLEANUP_DRY_RUN"), "true", StringComparison.OrdinalIgnoreCase);
+        if (dryRun)
+        {
+            Console.WriteLine("Only listing what would be deleted. Give --delete, without CLEANUP_DRY_RUN=true, to delete it.");
+        }
 
         var failedTargets = new List<string>();
         foreach (var target in arguments.Targets)
@@ -80,7 +83,7 @@ internal static class Program
             Console.WriteLine($"== {target}{(dryRun ? " (dry run)" : string.Empty)}");
             try
             {
-                var failures = await _targets[target](variables, dryRun, Console.Out);
+                var failures = await _targets.Single(known => known.Name == target).CleanAsync(variables, dryRun, Console.Out);
                 if (failures > 0)
                 {
                     Console.Error.WriteLine($"{target}: {failures} item(s) could not be deleted.");
@@ -115,23 +118,28 @@ internal static class Program
 
     private static Task<int> CleanLakehouseAsync(CleanupVariables variables, string directory, bool dryRun, TextWriter output)
     {
-        var workspace = variables.GetRequiredName("ONELAKE_WORKSPACENAME");
         var item = variables.GetRequiredName("ONELAKE_ITEMNAME");
-        var store = CreateOneLakeStore(variables, workspace, "ONELAKE_TENANTID", "ONELAKE_CLIENTID", "ONELAKE_CLIENTSECRET");
+        _lakehouseStore ??= CreateOneLakeStore(
+            variables,
+            variables.GetRequiredName("ONELAKE_WORKSPACENAME"),
+            "ONELAKE_TENANTID",
+            "ONELAKE_CLIENTID",
+            "ONELAKE_CLIENTSECRET");
 
-        return new OneLakeDirectoryCleanup(store, output).RunAsync($"{item}.Lakehouse/{directory}", dryRun);
+        return new OneLakeDirectoryCleanup(_lakehouseStore, output).RunAsync($"{item}.Lakehouse", directory, dryRun);
     }
 
     private static Task<int> CleanMirroredDatabaseAsync(CleanupVariables variables, bool dryRun, TextWriter output)
     {
-        var workspace = variables.GetRequiredName("FABRICOPENMIRRORING_WORKSPACENAME", "ONELAKE_WORKSPACENAME");
+        // The Open Mirroring integration tests only read this one
+        var workspace = variables.GetRequiredName("FABRICOPENMIRRORING_WORKSPACENAME");
         var item = variables.GetRequiredName("FABRICOPENMIRRORING_MIRROREDDATABASENAME");
         var store = CreateOneLakeStore(variables, workspace, "FABRICOPENMIRRORING_TENANTID", "FABRICOPENMIRRORING_CLIENTID", "FABRICOPENMIRRORING_CLIENTSECRET");
 
         // Fabric owns Tables, and refuses a delete there. A table is dropped by deleting its folder in the landing zone, which is where
         // the connector writes it. _partnerEvents.json at the root of the landing zone goes too: the connector writes it again with
         // its next export.
-        return new OneLakeDirectoryCleanup(store, output).RunAsync($"{item}.MountedRelationalDatabase/Files/LandingZone", dryRun);
+        return new OneLakeDirectoryCleanup(store, output).RunAsync($"{item}.MountedRelationalDatabase", "Files/LandingZone", dryRun);
     }
 
     private static DataLakeDirectoryStore CreateOneLakeStore(
@@ -155,7 +163,7 @@ internal static class Program
         var settings = new SnowflakeConnectionSettings(
             variables.GetRequired("SNOWFLAKE_ACCOUNT"),
             variables.GetRequired("SNOWFLAKE_USER"),
-            GetSnowflakePrivateKeyPem(variables),
+            SnowflakeConnectionSettings.DecodePrivateKeyPem(variables.GetRequired("SNOWFLAKE_PRIVATE_KEY")),
             variables.GetOptional("SNOWFLAKE_PRIVATE_KEY_PASSPHRASE"),
             variables.GetRequired("SNOWFLAKE_DATABASE"),
             variables.GetRequired("SNOWFLAKE_SCHEMA"),
@@ -164,17 +172,5 @@ internal static class Program
 
         using var client = new SnowflakeApiClient(settings);
         return await new SnowflakeCleanup(client, output).RunAsync(settings.Database, settings.Schema, dryRun);
-    }
-
-    // Accepts a PEM, a PEM with literal "\n" escapes, or a base64 encoded PEM, like the integration tests do
-    private static string GetSnowflakePrivateKeyPem(CleanupVariables variables)
-    {
-        var raw = variables.GetRequired("SNOWFLAKE_PRIVATE_KEY");
-        if (raw.Contains("BEGIN", StringComparison.OrdinalIgnoreCase))
-        {
-            return raw.Replace("\\n", "\n");
-        }
-
-        return Encoding.UTF8.GetString(Convert.FromBase64String(raw));
     }
 }

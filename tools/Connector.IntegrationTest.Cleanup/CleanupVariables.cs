@@ -116,18 +116,19 @@ internal sealed class CleanupVariables
     }
 
     /// <summary>
-    /// The first of the names that is set, checked like <see cref="GetRequiredName"/>.
+    /// True or false (in any case), or null when it is not set. Any other value is an error rather than false, as false deletes.
     /// </summary>
-    public string GetRequiredName(string name, string fallbackName)
+    public bool? GetOptionalBoolean(string name)
     {
-        if (GetOptional(name) is { } value)
+        var value = GetOptional(name);
+        if (value == null)
         {
-            return CheckIsAName(name, value);
+            return null;
         }
 
-        return GetOptional(fallbackName) is { } fallback
-            ? CheckIsAName(fallbackName, fallback)
-            : throw new InvalidOperationException($"{name} (or {fallbackName}) is required.");
+        return bool.TryParse(value, out var result)
+            ? result
+            : throw new ArgumentException($"{name} is '{value}', it has to be true or false.");
     }
 
     private static string CheckIsAName(string name, string value)

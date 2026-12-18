@@ -107,6 +107,20 @@ public class SnowflakeCleanupTests
     }
 
     [Fact]
+    public async Task RunAsync_WhenSomeAreLeftAfterTheLastPass_ReportsAFailure()
+    {
+        var client = new FakeClient { PageSize = 1 };
+        client.Tables.AddRange(Enumerable.Range(1, SnowflakeCleanup.MaximumPasses + 1).Select(index => $"XUNIT_{index}"));
+        var output = new StringWriter();
+
+        var failures = await new SnowflakeCleanup(client, output).RunAsync("DB", "SCH", dryRun: false);
+
+        Assert.Equal(1, failures);
+        Assert.Equal(new[] { $"XUNIT_{SnowflakeCleanup.MaximumPasses + 1}" }, client.Tables);
+        Assert.Contains($"tables that start with 'XUNIT_' are still left after {SnowflakeCleanup.MaximumPasses} passes.", output.ToString());
+    }
+
+    [Fact]
     public async Task RunAsync_WhenADropFails_DropsTheOthersReportsTheFailureAndDoesNotTryItAgain()
     {
         var client = new FakeClient();

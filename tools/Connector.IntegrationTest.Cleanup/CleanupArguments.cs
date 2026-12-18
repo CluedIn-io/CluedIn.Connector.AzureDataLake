@@ -4,16 +4,16 @@ using System.Linq;
 
 namespace CluedIn.Connector.IntegrationTest.Cleanup;
 
-internal sealed record CleanupArguments(IReadOnlyList<string> Targets, bool DryRun, string SettingsPath)
+internal sealed record CleanupArguments(IReadOnlyList<string> Targets, bool Delete, string SettingsPath)
 {
     /// <param name="args">
-    /// --dry-run, --target &lt;name&gt; for each target to clean (all of them without one), and --settings &lt;path&gt; for a
-    /// .runsettings file to read the variables from.
+    /// --delete to delete (what would be deleted is only listed without it), --target &lt;name&gt; for each target to clean (all of
+    /// them without one), and --settings &lt;path&gt; for a .runsettings file to read the variables from.
     /// </param>
     /// <param name="knownTargets">The targets, in the order they are cleaned.</param>
     public static CleanupArguments Parse(IReadOnlyList<string> args, IReadOnlyList<string> knownTargets)
     {
-        var dryRun = false;
+        var delete = false;
         string settingsPath = null;
         var targets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
@@ -21,8 +21,8 @@ internal sealed record CleanupArguments(IReadOnlyList<string> Targets, bool DryR
         {
             switch (args[i])
             {
-                case "--dry-run":
-                    dryRun = true;
+                case "--delete":
+                    delete = true;
                     break;
                 case "--target":
                     var target = GetValue(args, ref i);
@@ -37,7 +37,7 @@ internal sealed record CleanupArguments(IReadOnlyList<string> Targets, bool DryR
                     settingsPath = GetValue(args, ref i);
                     break;
                 default:
-                    throw new ArgumentException($"Unknown argument '{args[i]}'. The arguments are --target <name>, --settings <path> and --dry-run.");
+                    throw new ArgumentException($"Unknown argument '{args[i]}'. The arguments are --target <name>, --settings <path> and --delete.");
             }
         }
 
@@ -45,7 +45,7 @@ internal sealed record CleanupArguments(IReadOnlyList<string> Targets, bool DryR
             ? knownTargets.ToList()
             : knownTargets.Where(targets.Contains).ToList();
 
-        return new CleanupArguments(selected, dryRun, settingsPath);
+        return new CleanupArguments(selected, delete, settingsPath);
     }
 
     private static string GetValue(IReadOnlyList<string> args, ref int i)

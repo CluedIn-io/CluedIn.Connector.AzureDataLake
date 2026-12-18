@@ -135,13 +135,27 @@ public class CleanupVariablesTests
         Assert.Throws<InvalidOperationException>(() => Create(new() { ["NAME"] = value }, new()).GetRequiredName("NAME"));
     }
 
-    [Fact]
-    public void GetRequiredName_WithAFallback_TakesTheFirstThatIsSet()
+    [Theory]
+    [InlineData("true", true)]
+    [InlineData("True", true)]
+    [InlineData("FALSE", false)]
+    [InlineData(" false ", false)]
+    [InlineData("", null)]
+    [InlineData("$(CLEANUP_DRY_RUN)", null)]
+    public void GetOptionalBoolean_ReadsTrueOrFalse(string value, bool? expected)
     {
-        Assert.Equal("first", Create(new() { ["FIRST"] = "first", ["SECOND"] = "second" }, new()).GetRequiredName("FIRST", "SECOND"));
-        Assert.Equal("second", Create(new() { ["SECOND"] = "second" }, new()).GetRequiredName("FIRST", "SECOND"));
-        Assert.Throws<InvalidOperationException>(() => Create(new() { ["SECOND"] = "a/b" }, new()).GetRequiredName("FIRST", "SECOND"));
-        Assert.Throws<InvalidOperationException>(() => Create(new(), new()).GetRequiredName("FIRST", "SECOND"));
+        Assert.Equal(expected, Create(new() { ["FLAG"] = value }, new()).GetOptionalBoolean("FLAG"));
+    }
+
+    [Theory]
+    [InlineData("1")]
+    [InlineData("yes")]
+    [InlineData("on")]
+    public void GetOptionalBoolean_WhenItIsNotTrueOrFalse_Throws(string value)
+    {
+        var exception = Assert.Throws<ArgumentException>(() => Create(new() { ["FLAG"] = value }, new()).GetOptionalBoolean("FLAG"));
+
+        Assert.Equal($"FLAG is '{value}', it has to be true or false.", exception.Message);
     }
 
     private static CleanupVariables Create(Dictionary<string, string> settings, Dictionary<string, string> environment)
