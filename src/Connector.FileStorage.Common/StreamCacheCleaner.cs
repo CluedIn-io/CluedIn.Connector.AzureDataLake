@@ -171,7 +171,7 @@ internal class StreamCacheCleaner
 
     /// <summary>
     /// Looks the stream up again, in the organization of the export target that its rows were written for. That organization may have been
-    /// left out of the list of streams.
+    /// left out of the list of streams. A stream whose export target was removed is removed too.
     /// </summary>
     private async Task<bool> IsStreamRemovedAsync(StreamCacheTableRemover remover, StreamCacheTables streamTables)
     {
@@ -193,12 +193,12 @@ internal class StreamCacheCleaner
         var providerDefinition = await providerDefinitionStore.GetByIdAsync(systemContext, providerDefinitionId.Value);
         if (providerDefinition == null)
         {
-            _logger.LogWarning(
-                "Stream '{StreamId}' was not found, and neither was its export target '{ProviderDefinitionId}', to confirm that it was removed. Keeping its stream cache tables. Please delete these tables, and their history tables, manually if the stream was removed: {TableNames}.",
+            // nothing can export to the stream's tables without its export target
+            _logger.LogInformation(
+                "Stream '{StreamId}' was not found, and neither was its export target '{ProviderDefinitionId}'. Its stream cache tables can be removed.",
                 streamId,
-                providerDefinitionId,
-                tableNames);
-            return false;
+                providerDefinitionId);
+            return true;
         }
 
         var streamRepository = _applicationContext.Container.Resolve<IStreamRepository>();
