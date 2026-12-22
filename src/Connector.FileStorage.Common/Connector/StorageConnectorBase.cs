@@ -2,6 +2,7 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Data;
+using System.Globalization;
 using System.Linq;
 using System.Threading.Tasks;
 using System.Transactions;
@@ -989,7 +990,7 @@ namespace CluedIn.Connector.FileStorage.Common.Connector
 
         private static async Task RenameCacheTableIfExists(SqlConnection connection, string tableName)
         {
-            var suffixDate = DateTime.UtcNow.ToString("yyyyMMddHHmmss");
+            var suffixDate = DateTime.UtcNow.ToString(StreamCacheTables.ArchiveDateFormat, CultureInfo.InvariantCulture);
 
             await renameTable($"{tableName}_History");
             await renameTable(tableName);

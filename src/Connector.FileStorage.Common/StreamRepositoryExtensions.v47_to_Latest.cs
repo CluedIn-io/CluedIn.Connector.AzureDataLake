@@ -16,6 +16,18 @@ internal static partial class StreamRepositoryExtensions
         return await streamRepository.GetStream(executionContext, streamId);
     }
 
+    internal static partial async Task<StreamModel> TryGetStreamEx(this IStreamRepository streamRepository, ExecutionContext executionContext, Guid streamId)
+    {
+        try
+        {
+            return await streamRepository.GetStream(executionContext, streamId);
+        }
+        catch (NotFoundException)
+        {
+            return null;
+        }
+    }
+
     internal static partial Task<IEnumerable<StreamModel>> GetAllStreamsEx(this IStreamRepository streamRepository, ExecutionContext executionContext)
     {
         return streamRepository.GetAllStreams(executionContext);
